@@ -122,6 +122,7 @@ from database.crud import (
     get_supplier_aliases_map,
     get_supplier_debt_balances,
     get_supplier_sverka,
+    count_all_sessions,
     list_all_sessions,
     list_cash_reconciliations,
     list_prixod_reports,
@@ -1693,11 +1694,12 @@ def create_api_app() -> FastAPI:
         session_id: Optional[int] = Query(default=None),
         kind: Optional[str] = Query(default=None),
         limit: int = Query(default=80, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
         user: AuthenticatedUser = Depends(get_current_user),
     ) -> dict:
         async with async_session_maker() as db:
             return await get_cash_reconciliations_report(
-                db, session_id=session_id, kind=kind, limit=limit
+                db, session_id=session_id, kind=kind, limit=limit, offset=offset
             )
 
     @app.post("/cash/reconciliations", response_model=CashReconciliationOut)
@@ -1867,20 +1869,40 @@ def create_api_app() -> FastAPI:
 
     @app.get("/history/sessions")
     async def get_history_sessions(
-        limit: int = Query(default=25, ge=1, le=60),
+        limit: int = Query(default=25, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        date: Optional[str] = Query(default=None),
         user: AuthenticatedUser = Depends(get_current_user),
     ) -> dict:
         async with async_session_maker() as db:
-            sessions = await list_all_sessions(db, limit=limit)
+            total = await count_all_sessions(db, date_filter=date)
+            sessions = await list_all_sessions(
+                db, limit=limit, offset=offset, date_filter=date
+            )
+            page_dates = {s.report_date for s in sessions if s.report_date}
+            by_date: dict[str, list[int]] = {}
+            if page_dates:
+                from database.models import DailyCashSession as _DCS
+                from sqlalchemy import select as _sa_select
 
-        by_date: dict[str, list[int]] = {}
-        for s in sorted(sessions, key=lambda x: x.id):
-            by_date.setdefault(s.report_date, []).append(int(s.id))
+                day_rows = (
+                    await db.execute(
+                        _sa_select(_DCS.id, _DCS.report_date)
+                        .where(_DCS.report_date.in_(page_dates))
+                        .order_by(_DCS.id)
+                    )
+                ).all()
+                for sid, rdate in day_rows:
+                    by_date.setdefault(str(rdate), []).append(int(sid))
 
         items = []
         for s in sessions:
             same_day_ids = by_date.get(s.report_date, [int(s.id)])
-            seq_in_day = same_day_ids.index(int(s.id)) + 1
+            seq_in_day = (
+                same_day_ids.index(int(s.id)) + 1
+                if int(s.id) in same_day_ids
+                else 1
+            )
             items.append(
                 {
                     "id": int(s.id),
@@ -1910,7 +1932,17 @@ def create_api_app() -> FastAPI:
                     "shift_total": len(same_day_ids),
                 }
             )
-        return {"sessions": items}
+        total_pages = max(1, (total + limit - 1) // limit)
+        page = (offset // limit) + 1
+        return {
+            "sessions": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "page": page,
+            "total_pages": total_pages,
+            "has_more": (offset + len(items)) < total,
+        }
 
     @app.get("/history/sessions/{session_id}", response_model=StatusSummaryResponse)
     async def get_history_session_detail(

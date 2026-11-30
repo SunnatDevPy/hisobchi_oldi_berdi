@@ -4239,3 +4239,95 @@ def test_yespos_catalog_search_categories_and_api(tmp_path, monkeypatch):
         api_auth_mod.clear_auth_memory_state()
         clear_role_cache()
         get_settings.cache_clear()
+
+
+def test_history_sessions_and_reconciliations_pagination(tmp_path, monkeypatch):
+    """History sessions and cash reconciliations support offset/limit pagination and date filtering."""
+    import api.app as api_app_mod
+    import api.auth as api_auth_mod
+    import api.deps as api_deps_mod
+    import httpx
+    from bot.auth import clear_role_cache
+    from config import get_settings
+    from database.crud import create_cash_reconciliation
+
+    db_file = tmp_path / "paginated_smena.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    monkeypatch.setenv("BOT_TOKEN", "123456:TESTTOKEN")
+    monkeypatch.setenv("ADMIN_IDS", "7777")
+    monkeypatch.setenv("ALLOWED_USERS", "7777")
+    get_settings.cache_clear()
+    api_auth_mod.clear_auth_memory_state()
+    clear_role_cache()
+
+    async def scenario():
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(api_auth_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_deps_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_app_mod, "async_session_maker", maker)
+
+        try:
+            async with maker() as db:
+                dates = ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24"]
+                for idx, d in enumerate(dates):
+                    sess = await get_or_create_open_session(db, report_date=d)
+                    if idx < 4:
+                        await close_cash_session(
+                            db,
+                            sess.id,
+                            actual_counted_cash=100_000 * (idx + 1),
+                            note=f"Close {d}",
+                            user_id=7777,
+                        )
+                    else:
+                        await create_cash_reconciliation(
+                            db,
+                            counted_cash=550_000,
+                            kind="interim",
+                            note="Oraliq check",
+                            user_id=7777,
+                        )
+
+            app = api_app_mod.create_api_app()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            ) as client:
+                code = api_auth_mod.create_login_code(7777)
+                tok = (await client.post("/auth/login", json={"code": code})).json()["access_token"]
+                headers = {"Authorization": f"Bearer {tok}"}
+
+                # 1. History sessions pagination (5 total, limit=2 -> 3 pages)
+                p1 = (await client.get("/history/sessions", params={"limit": 2, "offset": 0}, headers=headers)).json()
+                p2 = (await client.get("/history/sessions", params={"limit": 2, "offset": 2}, headers=headers)).json()
+                p3 = (await client.get("/history/sessions", params={"limit": 2, "offset": 4}, headers=headers)).json()
+                assert p1["total"] == 5 and p1["total_pages"] == 3 and p1["page"] == 1 and p1["has_more"] is True
+                assert p2["page"] == 2 and p2["has_more"] is True and len(p2["sessions"]) == 2
+                assert p3["page"] == 3 and p3["has_more"] is False and len(p3["sessions"]) == 1
+                all_ids = [s["id"] for s in p1["sessions"] + p2["sessions"] + p3["sessions"]]
+                assert len(set(all_ids)) == 5
+
+                # 2. Server-side date filter finds older shift cleanly
+                f_old = (
+                    await client.get("/history/sessions", params={"limit": 12, "date": "2026-11-20"}, headers=headers)
+                ).json()
+                assert f_old["total"] == 1
+                assert f_old["sessions"][0]["report_date"] == "2026-11-20"
+
+                # 3. Cash reconciliations pagination (4 closing + 1 interim = 5 total)
+                r1 = (await client.get("/cash/reconciliations", params={"limit": 2, "offset": 0}, headers=headers)).json()
+                r2 = (await client.get("/cash/reconciliations", params={"limit": 2, "offset": 2}, headers=headers)).json()
+                r3 = (await client.get("/cash/reconciliations", params={"limit": 2, "offset": 4}, headers=headers)).json()
+                assert r1["total_count"] == 5 and r1["has_more"] is True and len(r1["items"]) == 2
+                assert r2["total_count"] == 5 and r2["has_more"] is True and len(r2["items"]) == 2
+                assert r3["total_count"] == 5 and r3["has_more"] is False and len(r3["items"]) == 1
+        finally:
+            await eng.dispose()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        api_auth_mod.clear_auth_memory_state()
+        clear_role_cache()
+        get_settings.cache_clear()

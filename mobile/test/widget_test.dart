@@ -2035,4 +2035,83 @@ void main() {
     expect(find.text('Mikado ананас 850ml'), findsNothing);
     expect(seenQueries.last['q'], equals('10005'));
   });
+
+  testWidgets(
+      'HistorySessionsSheet paginates shifts with Oldingi and Keyingi controls',
+      (WidgetTester tester) async {
+    final seenOffsets = <String>[];
+    final mockHttp = MockClient((req) async {
+      if (req.url.path == '/history/sessions') {
+        final offset = int.tryParse(req.url.queryParameters['offset'] ?? '0') ?? 0;
+        final limit = int.tryParse(req.url.queryParameters['limit'] ?? '12') ?? 12;
+        seenOffsets.add('$offset');
+        final all = List.generate(15, (idx) {
+          final id = 100 - idx;
+          final day = (28 - idx).toString().padLeft(2, '0');
+          return {
+            'id': id,
+            'report_date': '2026-11-$day',
+            'status': idx == 0 ? 'open' : 'closed',
+            'opening_balance': 500000,
+            'expected_cash': 1200000,
+            'actual_counted_cash': idx == 0 ? null : 1200000,
+            'difference': idx == 0 ? null : 0,
+            'created_at': '2026-11-$day 09:00',
+            'closed_at': idx == 0 ? '' : '2026-11-$day 21:00',
+            'shift_seq': 1,
+            'shift_total': 1,
+          };
+        });
+        final slice = all.skip(offset).take(limit).toList();
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({
+            'sessions': slice,
+            'total': all.length,
+            'limit': limit,
+            'offset': offset,
+            'page': (offset ~/ limit) + 1,
+            'total_pages': 2,
+            'has_more': offset + slice.length < all.length,
+          })),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    final api = HisobchiApiClient(
+      baseUrl: 'https://hisobchi.okaposai.uz',
+      accessToken: 'tok',
+      httpClient: mockHttp,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: HistorySessionsSheet(
+            api: api,
+            onOpenNakladnoyDetail: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Smenalar arxivi (15 ta)'), findsOneWidget);
+    expect(find.text('Sahifa 1 / 2'), findsOneWidget);
+    expect(find.textContaining('2026-11-28'), findsOneWidget);
+
+    await tester.tap(find.text('Keyingi'));
+    await tester.pumpAndSettle();
+
+    expect(seenOffsets, contains('12'));
+    expect(find.text('Sahifa 2 / 2'), findsOneWidget);
+    expect(find.textContaining('2026-11-16'), findsOneWidget);
+
+    await tester.tap(find.text('Oldingi'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sahifa 1 / 2'), findsOneWidget);
+  });
 }

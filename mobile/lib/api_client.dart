@@ -802,13 +802,22 @@ class HisobchiApiClient {
     return _decodeJson(res);
   }
 
-  Future<({List<CashReconciliationItem> items, CashReconciliationSummary summary})>
-      getCashReconciliationsWithSummary({
+  Future<
+      ({
+        List<CashReconciliationItem> items,
+        CashReconciliationSummary summary,
+        int totalCount,
+        bool hasMore,
+      })> getCashReconciliationsWithSummary({
     int? sessionId,
     String? kind,
     int limit = 80,
+    int offset = 0,
   }) async {
-    final q = <String, String>{'limit': '$limit'};
+    final q = <String, String>{
+      'limit': '$limit',
+      if (offset > 0) 'offset': '$offset',
+    };
     if (sessionId != null) q['session_id'] = '$sessionId';
     if (kind != null && kind.isNotEmpty) q['kind'] = kind;
     final res = await _http
@@ -823,9 +832,13 @@ class HisobchiApiClient {
     final sumMap = data['summary'] is Map
         ? Map<String, dynamic>.from(data['summary'] as Map)
         : const <String, dynamic>{};
+    final totalCount = (data['total_count'] as num?)?.toInt() ?? items.length;
+    final hasMore = data['has_more'] == true;
     return (
       items: items,
       summary: CashReconciliationSummary.fromJson(sumMap),
+      totalCount: totalCount,
+      hasMore: hasMore,
     );
   }
 
@@ -989,29 +1002,74 @@ class HisobchiApiClient {
   }
 
   // Stage 1: History sessions, detail, reopen & global search
-  Future<List<HistorySessionItem>> getHistorySessions({int limit = 25}) async {
+  Future<
+      ({
+        List<HistorySessionItem> sessions,
+        int total,
+        bool hasMore,
+        int page,
+        int totalPages,
+      })> getHistorySessionsPage({
+    int limit = 12,
+    int offset = 0,
+    String? date,
+  }) async {
+    final q = <String, String>{
+      'limit': '$limit',
+      if (offset > 0) 'offset': '$offset',
+      if (date != null && date.trim().isNotEmpty) 'date': date.trim(),
+    };
     try {
       final res = await _http
-          .get(_uri('/history/sessions', {'limit': '$limit'}),
-              headers: _headers())
+          .get(_uri('/history/sessions', q), headers: _headers())
           .timeout(const Duration(seconds: 15));
       final data = _decodeJson(res);
-      await OfflineCacheStore.saveJson(OfflineCacheStore.slotHistory, data);
-      return ((data['sessions'] as List?) ?? const [])
+      if (offset == 0 && (date == null || date.trim().isEmpty)) {
+        await OfflineCacheStore.saveJson(OfflineCacheStore.slotHistory, data);
+      }
+      final list = ((data['sessions'] as List?) ?? const [])
           .map((e) => HistorySessionItem.fromJson(e as Map<String, dynamic>))
           .toList();
+      final total = (data['total'] as num?)?.toInt() ?? list.length;
+      final totalPages = (data['total_pages'] as num?)?.toInt() ??
+          (total <= 0 ? 1 : ((total + limit - 1) ~/ limit));
+      final page = (data['page'] as num?)?.toInt() ?? ((offset ~/ limit) + 1);
+      final hasMore = data['has_more'] == true || (offset + list.length) < total;
+      return (
+        sessions: list,
+        total: total,
+        hasMore: hasMore,
+        page: page,
+        totalPages: totalPages < 1 ? 1 : totalPages,
+      );
     } catch (e) {
-      if (isNetworkOfflineError(e)) {
+      if (isNetworkOfflineError(e) && offset == 0) {
         final cached =
             await OfflineCacheStore.loadJson(OfflineCacheStore.slotHistory);
         if (cached != null) {
-          return ((cached['sessions'] as List?) ?? const [])
-              .map((e) => HistorySessionItem.fromJson(e as Map<String, dynamic>))
+          var list = ((cached['sessions'] as List?) ?? const [])
+              .map((el) =>
+                  HistorySessionItem.fromJson(el as Map<String, dynamic>))
               .toList();
+          if (date != null && date.trim().isNotEmpty) {
+            list = list.where((s) => s.matchesDate(date.trim())).toList();
+          }
+          return (
+            sessions: list,
+            total: list.length,
+            hasMore: false,
+            page: 1,
+            totalPages: 1,
+          );
         }
       }
       rethrow;
     }
+  }
+
+  Future<List<HistorySessionItem>> getHistorySessions({int limit = 25}) async {
+    final res = await getHistorySessionsPage(limit: limit, offset: 0);
+    return res.sessions;
   }
 
   Future<StatusSummary> getHistorySessionDetail(int sessionId) async {

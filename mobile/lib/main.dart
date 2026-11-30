@@ -4454,16 +4454,21 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
   ];
   final TextEditingController _countedCtrl = TextEditingController();
   final TextEditingController _reconcileNoteCtrl = TextEditingController();
+  final ScrollController _reconcileScrollCtrl = ScrollController();
   final Map<int, int> _denomCounts = {};
   bool _showDenomCalc = false;
   bool _closing = false;
   bool _savingInterim = false;
   bool _loadingReconciliations = false;
+  bool _loadingMoreReconciliations = false;
   List<CashReconciliationItem> _reconciliations = const [];
   CashReconciliationSummary _reconcileSummary =
       const CashReconciliationSummary();
   String _reconcileFilter = 'all'; // all | interim | closing
-  bool _showAllReconciliations = false;
+  static const int _reconcilePageSize = 8;
+  int _reconcilePage = 1;
+  int _reconcileTotalCount = 0;
+  bool _reconcileHasMore = false;
   String _selectedReportType = 'today'; // today | week | month | custom | sverka
   bool _downloadingExcel = false;
   bool _sendingExcelTelegram = false;
@@ -4485,20 +4490,56 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
     _loadReconciliations();
   }
 
-  Future<void> _loadReconciliations() async {
-    if (_loadingReconciliations) return;
-    if (mounted) setState(() => _loadingReconciliations = true);
+  Future<void> _loadReconciliations({bool reset = true}) async {
+    if (reset) {
+      if (_loadingReconciliations) return;
+      if (mounted) setState(() => _loadingReconciliations = true);
+    } else {
+      if (_loadingMoreReconciliations || !_reconcileHasMore) return;
+      if (mounted) setState(() => _loadingMoreReconciliations = true);
+    }
     try {
-      final res = await widget.api.getCashReconciliationsWithSummary(limit: 80);
+      final offset = reset ? 0 : _reconciliations.length;
+      final res = await widget.api
+          .getCashReconciliationsWithSummary(limit: 80, offset: offset);
       if (mounted) {
         setState(() {
-          _reconciliations = res.items;
+          if (reset) {
+            _reconciliations = res.items;
+            final maxPage = _reconciliations.isEmpty
+                ? 1
+                : ((_reconciliations.length + _reconcilePageSize - 1) ~/
+                    _reconcilePageSize);
+            if (_reconcilePage > maxPage) _reconcilePage = maxPage;
+          } else {
+            final seen = _reconciliations
+                .map((e) => '${e.id}:${e.sessionId}:${e.kind}:${e.createdAt}')
+                .toSet();
+            final extra = res.items
+                .where((e) => !seen
+                    .contains('${e.id}:${e.sessionId}:${e.kind}:${e.createdAt}'))
+                .toList();
+            _reconciliations = [..._reconciliations, ...extra];
+          }
           _reconcileSummary = res.summary;
+          _reconcileTotalCount = res.totalCount;
+          _reconcileHasMore = res.hasMore;
         });
       }
     } catch (_) {
     } finally {
-      if (mounted) setState(() => _loadingReconciliations = false);
+      if (mounted) {
+        setState(() {
+          _loadingReconciliations = false;
+          _loadingMoreReconciliations = false;
+        });
+      }
+    }
+  }
+
+  void _scrollReconciliationsToTop() {
+    if (_reconcileScrollCtrl.hasClients) {
+      _reconcileScrollCtrl.jumpTo(0);
     }
   }
 
@@ -4544,6 +4585,7 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
     SyncBus.remoteChangeTick.removeListener(_onRemoteSync);
     _countedCtrl.dispose();
     _reconcileNoteCtrl.dispose();
+    _reconcileScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -5250,9 +5292,27 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
         label: Text(label, style: const TextStyle(fontSize: 12)),
         selected: sel,
         visualDensity: VisualDensity.compact,
-        onSelected: (_) => setState(() => _reconcileFilter = key),
+        onSelected: (_) {
+          setState(() {
+            _reconcileFilter = key;
+            _reconcilePage = 1;
+          });
+          _scrollReconciliationsToTop();
+        },
       );
     }
+
+    final totalPages = visible.isEmpty
+        ? 1
+        : ((visible.length + _reconcilePageSize - 1) ~/ _reconcilePageSize);
+    final safePage = _reconcilePage.clamp(1, totalPages);
+    final startIdx = (safePage - 1) * _reconcilePageSize;
+    final pageItems =
+        visible.skip(startIdx).take(_reconcilePageSize).toList();
+    final endIdx = startIdx + pageItems.length;
+    final badgeCount = _reconcileTotalCount > _reconciliations.length
+        ? _reconcileTotalCount
+        : _reconciliations.length;
 
     return Card(
       child: Padding(
@@ -5279,7 +5339,7 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
-                    '${_reconciliations.length}',
+                    '$badgeCount',
                     style: const TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w800,
@@ -5495,32 +5555,122 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
                 ),
               )
             else ...[
-              ...(_showAllReconciliations ? visible : visible.take(10)).map(
-                (item) => Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: _CashReconciliationTile(
-                    item: item,
-                    onDelete: (!item.isClosing &&
-                            item.id > 0 &&
-                            widget.api.canWrite)
-                        ? () => _deleteInterimReconciliation(item)
-                        : null,
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 380),
+                child: Scrollbar(
+                  controller: _reconcileScrollCtrl,
+                  thumbVisibility: pageItems.length > 2,
+                  child: ListView.separated(
+                    controller: _reconcileScrollCtrl,
+                    primary: false,
+                    shrinkWrap: true,
+                    physics: const ClampingScrollPhysics(),
+                    padding: const EdgeInsets.only(right: 4, bottom: 4),
+                    itemCount: pageItems.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (ctx, i) {
+                      final item = pageItems[i];
+                      return _CashReconciliationTile(
+                        item: item,
+                        onDelete: (!item.isClosing &&
+                                item.id > 0 &&
+                                widget.api.canWrite)
+                            ? () => _deleteInterimReconciliation(item)
+                            : null,
+                      );
+                    },
                   ),
                 ),
               ),
-              if (visible.length > 10)
-                TextButton.icon(
-                  onPressed: () => setState(() =>
-                      _showAllReconciliations = !_showAllReconciliations),
-                  icon: Icon(_showAllReconciliations
-                      ? Icons.expand_less_rounded
-                      : Icons.expand_more_rounded),
-                  label: Text(
-                    _showAllReconciliations
-                        ? 'Qisqartirish'
-                        : "Hammasini ko'rish (${visible.length} ta)",
-                  ),
+              if (totalPages > 1 || _reconcileHasMore) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    IconButton.outlined(
+                      tooltip: 'Oldingi sahifa',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: safePage > 1
+                          ? () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _reconcilePage = safePage - 1);
+                              _scrollReconciliationsToTop();
+                            }
+                          : null,
+                      icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                    ),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Sahifa $safePage / $totalPages',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              fontFeatures: AppTokens.tabularNums,
+                            ),
+                          ),
+                          Text(
+                            '${startIdx + 1}–$endIdx / ${visible.length} ta',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: textSecondaryOf(context),
+                              fontFeatures: AppTokens.tabularNums,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton.outlined(
+                      tooltip: 'Keyingi sahifa',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _loadingMoreReconciliations
+                          ? null
+                          : (safePage < totalPages
+                              ? () {
+                                  HapticFeedback.selectionClick();
+                                  setState(
+                                      () => _reconcilePage = safePage + 1);
+                                  _scrollReconciliationsToTop();
+                                }
+                              : (_reconcileHasMore
+                                  ? () async {
+                                      await _loadReconciliations(reset: false);
+                                      if (!mounted) return;
+                                      final updatedCount =
+                                          _reconciliations.where((r) {
+                                        if (_reconcileFilter == 'interim') {
+                                          return !r.isClosing;
+                                        }
+                                        if (_reconcileFilter == 'closing') {
+                                          return r.isClosing;
+                                        }
+                                        return true;
+                                      }).length;
+                                      final newTotalPages = ((updatedCount +
+                                              _reconcilePageSize -
+                                              1) ~/
+                                          _reconcilePageSize);
+                                      if (safePage < newTotalPages) {
+                                        setState(() =>
+                                            _reconcilePage = safePage + 1);
+                                        _scrollReconciliationsToTop();
+                                      }
+                                    }
+                                  : null)),
+                      icon: _loadingMoreReconciliations
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.chevron_right_rounded, size: 20),
+                    ),
+                  ],
                 ),
+              ],
             ],
           ],
         ),
@@ -8618,9 +8768,15 @@ class HistorySessionsSheet extends StatefulWidget {
 }
 
 class _HistorySessionsSheetState extends State<HistorySessionsSheet> {
+  static const int _pageSize = 12;
+  final ScrollController _listScrollCtrl = ScrollController();
   List<HistorySessionItem> _sessions = [];
   StatusSummary? _selectedDetail;
   String _filterDate = '';
+  int _page = 1;
+  int _totalCount = 0;
+  int _totalPages = 1;
+  bool _hasMore = false;
   bool _loading = true;
   bool _busy = false;
   bool _changed = false;
@@ -8629,21 +8785,39 @@ class _HistorySessionsSheetState extends State<HistorySessionsSheet> {
   @override
   void initState() {
     super.initState();
-    _loadSessions();
+    _loadSessions(page: 1);
   }
 
-  Future<void> _loadSessions() async {
+  @override
+  void dispose() {
+    _listScrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSessions({int page = 1}) async {
+    final targetPage = page < 1 ? 1 : page;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final list = await widget.api.getHistorySessions(limit: 50);
+      final res = await widget.api.getHistorySessionsPage(
+        limit: _pageSize,
+        offset: (targetPage - 1) * _pageSize,
+        date: _filterDate.isEmpty ? null : _filterDate,
+      );
       if (mounted) {
         setState(() {
-          _sessions = list;
+          _sessions = res.sessions;
+          _totalCount = res.total;
+          _totalPages = res.totalPages;
+          _page = targetPage.clamp(1, res.totalPages);
+          _hasMore = res.hasMore;
           _loading = false;
         });
+        if (_listScrollCtrl.hasClients) {
+          _listScrollCtrl.jumpTo(0);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -8653,6 +8827,12 @@ class _HistorySessionsSheetState extends State<HistorySessionsSheet> {
         });
       }
     }
+  }
+
+  void _applyDateFilter(String nextDate) {
+    if (_filterDate == nextDate) return;
+    setState(() => _filterDate = nextDate);
+    _loadSessions(page: 1);
   }
 
   Future<void> _pickFilterDate() async {
@@ -8666,7 +8846,7 @@ class _HistorySessionsSheetState extends State<HistorySessionsSheet> {
       lastDate: DateTime(now.year + 1, 12, 31),
     );
     if (picked != null && mounted) {
-      setState(() => _filterDate = DateFormat('yyyy-MM-dd').format(picked));
+      _applyDateFilter(DateFormat('yyyy-MM-dd').format(picked));
     }
   }
 
@@ -8742,7 +8922,9 @@ class _HistorySessionsSheetState extends State<HistorySessionsSheet> {
                     child: Text(
                       _selectedDetail != null
                           ? "Smena #${_selectedDetail!.sessionId} (${_selectedDetail!.reportDate})"
-                          : 'Smenalar arxivi',
+                          : (_totalCount > 0
+                              ? 'Smenalar arxivi ($_totalCount ta)'
+                              : 'Smenalar arxivi'),
                       style: const TextStyle(
                           fontSize: 18, fontWeight: FontWeight.w900),
                     ),
@@ -8762,14 +8944,14 @@ class _HistorySessionsSheetState extends State<HistorySessionsSheet> {
                       ChoiceChip(
                         label: const Text('Barchasi'),
                         selected: _filterDate.isEmpty,
-                        onSelected: (_) => setState(() => _filterDate = ''),
+                        onSelected: (_) => _applyDateFilter(''),
                       ),
                       const SizedBox(width: 6),
                       ChoiceChip(
                         label: const Text('Bugun'),
                         selected: _filterDate ==
                             DateFormat('yyyy-MM-dd').format(DateTime.now()),
-                        onSelected: (_) => setState(() => _filterDate =
+                        onSelected: (_) => _applyDateFilter(
                             DateFormat('yyyy-MM-dd').format(DateTime.now())),
                       ),
                       const SizedBox(width: 6),
@@ -8778,7 +8960,7 @@ class _HistorySessionsSheetState extends State<HistorySessionsSheet> {
                         selected: _filterDate ==
                             DateFormat('yyyy-MM-dd').format(
                                 DateTime.now().subtract(const Duration(days: 1))),
-                        onSelected: (_) => setState(() => _filterDate =
+                        onSelected: (_) => _applyDateFilter(
                             DateFormat('yyyy-MM-dd').format(
                                 DateTime.now().subtract(const Duration(days: 1)))),
                       ),
@@ -8803,61 +8985,118 @@ class _HistorySessionsSheetState extends State<HistorySessionsSheet> {
                 Expanded(child: _buildDetailView(_selectedDetail!))
               else
                 Expanded(
-                  child: Builder(builder: (context) {
-                    final visible = _filterDate.isEmpty
-                        ? _sessions
-                        : _sessions
-                            .where((s) => s.matchesDate(_filterDate))
-                            .toList();
-                    if (visible.isEmpty) {
-                      return Center(
-                        child: Text(
-                          'Tanlangan sanada smenalar topilmadi',
-                          style: TextStyle(color: textSecondaryOf(context)),
-                        ),
-                      );
-                    }
-                    return ListView.separated(
-                      padding: const EdgeInsets.only(bottom: 20),
-                      itemCount: visible.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 10),
-                      itemBuilder: (ctx, i) {
-                        final s = visible[i];
-                        final isOpen = s.status == 'open';
-                        final timeTxt = s.timeRangeLabel;
-                        return Card(
-                          child: ListTile(
-                            onTap: _busy ? null : () => _openSessionDetail(s.id),
-                            leading: CircleAvatar(
-                              backgroundColor: isOpen
-                                  ? AppTokens.cashGreen.withValues(alpha: 0.16)
-                                  : AppTokens.brand.withValues(alpha: 0.14),
-                              child: Icon(
-                                isOpen
-                                    ? Icons.lock_open_rounded
-                                    : Icons.check_circle_outline_rounded,
-                                color: isOpen
-                                    ? AppTokens.cashGreen
-                                    : AppTokens.brand,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: Builder(builder: (context) {
+                          final visible = _sessions;
+                          if (visible.isEmpty) {
+                            return Center(
+                              child: Text(
+                                'Tanlangan sanada smenalar topilmadi',
+                                style:
+                                    TextStyle(color: textSecondaryOf(context)),
+                              ),
+                            );
+                          }
+                          return Scrollbar(
+                            controller: _listScrollCtrl,
+                            thumbVisibility: true,
+                            child: ListView.separated(
+                              controller: _listScrollCtrl,
+                              padding:
+                                  const EdgeInsets.only(right: 4, bottom: 12),
+                              itemCount: visible.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: 10),
+                              itemBuilder: (ctx, i) {
+                                final s = visible[i];
+                                final isOpen = s.status == 'open';
+                                final timeTxt = s.timeRangeLabel;
+                                return Card(
+                                  child: ListTile(
+                                    onTap: _busy
+                                        ? null
+                                        : () => _openSessionDetail(s.id),
+                                    leading: CircleAvatar(
+                                      backgroundColor: isOpen
+                                          ? AppTokens.cashGreen
+                                              .withValues(alpha: 0.16)
+                                          : AppTokens.brand
+                                              .withValues(alpha: 0.14),
+                                      child: Icon(
+                                        isOpen
+                                            ? Icons.lock_open_rounded
+                                            : Icons.check_circle_outline_rounded,
+                                        color: isOpen
+                                            ? AppTokens.cashGreen
+                                            : AppTokens.brand,
+                                      ),
+                                    ),
+                                    title: Text(
+                                      '${s.reportDate}  •  ${s.shiftBadge}',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w800),
+                                    ),
+                                    subtitle: Text(
+                                      "${timeTxt.isNotEmpty ? '🕐 $timeTxt\n' : ''}"
+                                      "Kutilgan: ${formatUzs(s.expectedCash, withCurrency: true)}"
+                                      "${s.actualCountedCash != null ? '\nSanalgan: ${formatUzs(s.actualCountedCash, withCurrency: true)} (Farq: ${formatUzs(s.difference)})' : ''}",
+                                      style: const TextStyle(
+                                          fontSize: 12.5, height: 1.35),
+                                    ),
+                                    trailing: const Icon(
+                                        Icons.chevron_right_rounded),
+                                  ),
+                                );
+                              },
+                            ),
+                          );
+                        }),
+                      ),
+                      if (_totalPages > 1) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: _page > 1
+                                  ? () {
+                                      HapticFeedback.selectionClick();
+                                      _loadSessions(page: _page - 1);
+                                    }
+                                  : null,
+                              icon: const Icon(Icons.chevron_left_rounded,
+                                  size: 18),
+                              label: const Text('Oldingi'),
+                            ),
+                            Expanded(
+                              child: Text(
+                                'Sahifa $_page / $_totalPages',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                  fontFeatures: AppTokens.tabularNums,
+                                ),
                               ),
                             ),
-                            title: Text(
-                              '${s.reportDate}  •  ${s.shiftBadge}',
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w800),
+                            OutlinedButton.icon(
+                              onPressed: (_page < _totalPages || _hasMore)
+                                  ? () {
+                                      HapticFeedback.selectionClick();
+                                      _loadSessions(page: _page + 1);
+                                    }
+                                  : null,
+                              icon: const Icon(Icons.chevron_right_rounded,
+                                  size: 18),
+                              label: const Text('Keyingi'),
                             ),
-                            subtitle: Text(
-                              "${timeTxt.isNotEmpty ? '🕐 $timeTxt\n' : ''}"
-                              "Kutilgan: ${formatUzs(s.expectedCash, withCurrency: true)}"
-                              "${s.actualCountedCash != null ? '\nSanalgan: ${formatUzs(s.actualCountedCash, withCurrency: true)} (Farq: ${formatUzs(s.difference)})' : ''}",
-                              style: const TextStyle(fontSize: 12.5, height: 1.35),
-                            ),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                          ),
-                        );
-                      },
-                    );
-                  }),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
             ],
           ),

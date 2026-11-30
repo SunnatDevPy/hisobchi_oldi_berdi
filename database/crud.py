@@ -1085,6 +1085,7 @@ async def get_cash_reconciliations_report(
     session_id: Optional[int] = None,
     kind: Optional[str] = None,
     limit: int = 80,
+    offset: int = 0,
 ) -> dict:
     """Return enriched reconciliation history (including legacy closed sessions) + overall plus/minus totals."""
     stmt = (
@@ -1203,14 +1204,21 @@ async def get_cash_reconciliations_report(
     else:
         filtered = enriched_all
 
+    total_count = len(filtered)
+    safe_limit = max(1, min(int(limit), 200))
+    safe_offset = max(0, int(offset))
     limited = []
-    for r in filtered[: max(1, min(limit, 200))]:
+    for r in filtered[safe_offset : safe_offset + safe_limit]:
         item = dict(r)
         item.pop("_sort_key", None)
         limited.append(item)
 
     return {
         "count": len(limited),
+        "total_count": total_count,
+        "offset": safe_offset,
+        "limit": safe_limit,
+        "has_more": (safe_offset + len(limited)) < total_count,
         "summary": {
             "closing_count": closing_agg["count"],
             "closing_total_plus": closing_agg["total_plus"],
@@ -1344,10 +1352,57 @@ async def list_closed_sessions(db: AsyncSession, limit: int = 10) -> List[DailyC
     return list((await db.scalars(stmt)).all())
 
 
-async def list_all_sessions(db: AsyncSession, limit: int = 15) -> List[DailyCashSession]:
-    """Return recent open and closed daily sessions ordered newest first."""
-    stmt = select(DailyCashSession).order_by(desc(DailyCashSession.id)).limit(limit)
+async def list_all_sessions(
+    db: AsyncSession,
+    limit: int = 15,
+    offset: int = 0,
+    date_filter: Optional[str] = None,
+) -> List[DailyCashSession]:
+    """Return recent open and closed daily sessions ordered newest first with optional pagination/date filter."""
+    clean_date = (date_filter or "").strip()[:10]
+    safe_limit = max(1, min(int(limit), 200))
+    safe_offset = max(0, int(offset))
+    if clean_date:
+        all_rows = list(
+            (await db.scalars(select(DailyCashSession).order_by(desc(DailyCashSession.id)))).all()
+        )
+        matched = [
+            s
+            for s in all_rows
+            if str(s.report_date or "").startswith(clean_date)
+            or (s.created_at and format_local_dt(s.created_at, "%Y-%m-%d") == clean_date)
+            or (s.closed_at and format_local_dt(s.closed_at, "%Y-%m-%d") == clean_date)
+        ]
+        return matched[safe_offset : safe_offset + safe_limit]
+
+    stmt = (
+        select(DailyCashSession)
+        .order_by(desc(DailyCashSession.id))
+        .offset(safe_offset)
+        .limit(safe_limit)
+    )
     return list((await db.scalars(stmt)).all())
+
+
+async def count_all_sessions(
+    db: AsyncSession,
+    date_filter: Optional[str] = None,
+) -> int:
+    """Count total daily sessions (optionally matching a specific YYYY-MM-DD date)."""
+    clean_date = (date_filter or "").strip()[:10]
+    if clean_date:
+        all_rows = list(
+            (await db.scalars(select(DailyCashSession).order_by(desc(DailyCashSession.id)))).all()
+        )
+        return sum(
+            1
+            for s in all_rows
+            if str(s.report_date or "").startswith(clean_date)
+            or (s.created_at and format_local_dt(s.created_at, "%Y-%m-%d") == clean_date)
+            or (s.closed_at and format_local_dt(s.closed_at, "%Y-%m-%d") == clean_date)
+        )
+    cnt = await db.scalar(select(func.count(DailyCashSession.id)))
+    return int(cnt or 0)
 
 
 async def list_recent_nakladnoys(
