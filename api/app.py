@@ -2552,7 +2552,7 @@ def create_api_app() -> FastAPI:
                     "order_num": int(c.order_num),
                     "display_name": c.display_name,
                     "aliases": c.aliases or "",
-                    "default_category": c.default_category or "qarz",
+                    "default_category": c.default_category or "nakladnoy",
                 }
                 for c in cfgs
             ],
@@ -2569,14 +2569,14 @@ def create_api_app() -> FastAPI:
                 db,
                 display_name=payload.display_name.strip(),
                 aliases=payload.aliases.strip(),
-                default_category=payload.default_category.strip() or "qarz",
+                default_category=payload.default_category.strip() or "nakladnoy",
             )
         return {
             "id": int(cfg.id),
             "order_num": int(cfg.order_num),
             "display_name": cfg.display_name,
             "aliases": cfg.aliases or "",
-            "default_category": cfg.default_category or "qarz",
+            "default_category": cfg.default_category or "nakladnoy",
         }
 
     @app.delete("/settings/suppliers/{supplier_id}")

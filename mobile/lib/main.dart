@@ -10606,6 +10606,7 @@ class _SupplierAndRoundingSettingsSheetState
   final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _aliasCtrl = TextEditingController();
   List<Map<String, dynamic>> _configs = [];
+  String _selectedCategory = 'nakladnoy';
   String _roundMode = 'floor_1000';
   bool _loading = true;
   bool _saving = false;
@@ -10670,9 +10671,11 @@ class _SupplierAndRoundingSettingsSheetState
       await widget.api.saveSupplierConfig(
         displayName: name,
         aliases: _aliasCtrl.text.trim(),
+        defaultCategory: _selectedCategory,
       );
       _nameCtrl.clear();
       _aliasCtrl.clear();
+      setState(() => _selectedCategory = 'nakladnoy');
       widget.showSnack('✅ Postavshik va taxalluslar saqlandi!');
       await _load();
     } catch (e) {
@@ -10866,6 +10869,27 @@ class _SupplierAndRoundingSettingsSheetState
                                     isDense: true,
                                   ),
                                 ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final entry in <(String, String)>[
+                                      ('nakladnoy', 'Nakladnoy'),
+                                      ('karta', 'Karta'),
+                                      ('qarz', 'ITOG Qarz'),
+                                    ])
+                                      ChoiceChip(
+                                        label: Text(entry.$2,
+                                            style:
+                                                const TextStyle(fontSize: 12)),
+                                        selected: _selectedCategory == entry.$1,
+                                        visualDensity: VisualDensity.compact,
+                                        onSelected: (_) => setState(
+                                            () => _selectedCategory = entry.$1),
+                                      ),
+                                  ],
+                                ),
                                 const SizedBox(height: 12),
                                 FilledButton.icon(
                                   onPressed: _saving ? null : _saveSupplier,
@@ -10892,6 +10916,17 @@ class _SupplierAndRoundingSettingsSheetState
                         final id = (c['id'] as num).toInt();
                         final name = (c['display_name'] ?? '').toString();
                         final aliases = (c['aliases'] ?? '').toString();
+                        final cat = (c['default_category'] ?? 'nakladnoy')
+                            .toString()
+                            .toLowerCase();
+                        final catLabel = cat == 'qarz'
+                            ? 'QARZ'
+                            : (cat == 'karta' ? 'KARTA' : 'NAKLADNOY');
+                        final catColor = cat == 'qarz'
+                            ? AppTokens.debtAmber
+                            : (cat == 'karta'
+                                ? AppTokens.cardBlue
+                                : AppTokens.cashGreen);
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 10),
                           child: Card(
@@ -10901,13 +10936,39 @@ class _SupplierAndRoundingSettingsSheetState
                                       setState(() {
                                         _nameCtrl.text = name;
                                         _aliasCtrl.text = aliases;
+                                        _selectedCategory =
+                                            (cat == 'qarz' || cat == 'karta')
+                                                ? cat
+                                                : 'nakladnoy';
                                       });
                                     }
                                   : null,
-                              title: Text(
-                                name,
-                                style:
-                                    const TextStyle(fontWeight: FontWeight.w900),
+                              title: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      name,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w900),
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: catColor.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      catLabel,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800,
+                                        color: catColor,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                               subtitle: Text(
                                 aliases.isNotEmpty

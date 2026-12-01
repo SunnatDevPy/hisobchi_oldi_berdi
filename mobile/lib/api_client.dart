@@ -1265,7 +1265,7 @@ class HisobchiApiClient {
   Future<Map<String, dynamic>> saveSupplierConfig({
     required String displayName,
     required String aliases,
-    String defaultCategory = 'qarz',
+    String defaultCategory = 'nakladnoy',
   }) async {
     final res = await _http
         .post(

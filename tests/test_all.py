@@ -109,7 +109,8 @@ def test_yespos_csv_itog_exact_match(tmp_path: Path):
         assert "2) QASSOB  18 985 900" in text
         assert "3) FOZIL MARINAD (шашлик)" in text
         assert "4) ASADBEK (норин) 1 307 350" in text
-        assert "5) Alisa Pereches: 11 560 732" in text
+        assert "5) Alisa / SAID GROUP 11 560 732" in text
+        assert "6) Abdulbosid" in text
         assert "Nakladnoy 23 262 120" in text
         assert "karta: 525 000" in text
         assert "16.11: 409 400" in text
@@ -582,7 +583,7 @@ def test_supplier_normalization_fuzzy_and_recent_suggestions(tmp_path: Path):
     async def scenario(db_session: AsyncSession) -> None:
         # Alias mapping from seed defaults
         canon, sug = await resolve_supplier_name(db_session, "SAID AND PARTNERS")
-        assert canon == "Alisa Pereches" and sug is None
+        assert canon == "Alisa / SAID GROUP" and sug is None
 
         sess = await get_or_create_open_session(db_session, report_date="2026-11-20")
         p1 = await create_pending_nakladnoy(db_session, "Nafis", 330_000, session_id=sess.id)
@@ -4331,3 +4332,67 @@ def test_history_sessions_and_reconciliations_pagination(tmp_path, monkeypatch):
         api_auth_mod.clear_auth_memory_state()
         clear_role_cache()
         get_settings.cache_clear()
+
+
+def test_itog_strict_qarz_only_six_permanent_suppliers(tmp_path: Path):
+    """Merging/aliasing/splitting suppliers must default to nakladnoy; ITOG Qarz keeps only the 6 permanent suppliers."""
+    from database.crud import merge_suppliers, split_supplier, update_supplier_aliases
+
+    async def scenario(db_session: AsyncSession) -> None:
+        # Simulate merging/aliasing/splitting normal suppliers like Nafis, Rustam, Dilshod Tovuq, Bozor qassob, Narimon aka
+        await update_supplier_aliases(db_session, "Rustam", ["Рустам"])
+        await update_supplier_aliases(db_session, "Dilshod Tovuq", ["Дилшод Товуқ"])
+        await merge_suppliers(db_session, target_name="Narimon aka", source_names=["Narimon aka", "Mansur aka"])
+        await split_supplier(
+            db_session,
+            from_supplier="Narimon aka",
+            new_supplier_name="Bozor qassob",
+            payment_ids=[],
+            debt_ids=[],
+        )
+        await update_supplier_aliases(db_session, "Nafis", [])
+
+        suppliers = await list_suppliers(db_session, active_only=True)
+        qarz_names = [s.display_name for s in suppliers if s.default_category == "qarz"]
+        assert qarz_names == [
+            "OMBOR",
+            "QASSOB",
+            "FOZIL MARINAD (шашлик)",
+            "ASADBEK (норин)",
+            "Alisa / SAID GROUP",
+            "Abdulbosid",
+        ]
+
+        csv_sample = """Документы о приемке товара
+Период 30.11.2026 - 30.11.2026
+№,Статус,Дата создания,Примечание,Поставщик,Стоимость,Цена
+1,Выполненный,2026-11-30 10:00:00,,OMBOR,23916250,26000000
+2,Выполненный,2026-11-30 10:05:00,,QASSOB,21318900,23000000
+3,Выполненный,2026-11-30 10:10:00,,FOZIL MARINAD (шашлик),1515000,1800000
+4,Выполненный,2026-11-30 10:15:00,,ABDULBOSID PISHLOQ,1200000,1400000
+5,Выполненный,2026-11-30 10:20:00,,SAID AND PARTNERS GRUP ( масло),3500000,4000000
+6,Выполненный,2026-11-30 10:25:00,,Nafis,500000,600000
+7,Выполненный,2026-11-30 10:30:00,,Рустам,700000,800000
+8,Выполненный,2026-11-30 10:35:00,,Дилшод Товуқ,800000,900000
+9,Выполненный,2026-11-30 10:40:00,,Bozor qassob,900000,1000000
+10,Выполненный,2026-11-30 10:45:00,,Narimon aka,1000000,1200000
+11,Выполненный,2026-11-30 10:50:00,,Mirsaid aka shokolad,600000,700000
+12,Выполненный,2026-11-30 10:55:00,,By Malika,400000,500000
+13,Выполненный,2026-11-30 11:00:00,,Yangi bozor qassob,100000,120000
+"""
+        parsed = parse_yespos_table(csv_sample.encode("utf-8"), "test_30_11.csv", suppliers)
+        txt = parsed.formatted_text
+        assert "1) OMBOR 23 916 250" in txt
+        assert "2) QASSOB  21 318 900" in txt
+        assert "3) FOZIL MARINAD (шашлик) 1 515 000" in txt
+        assert "4) ASADBEK (норин) " in txt
+        assert "5) Alisa / SAID GROUP 3 500 000" in txt
+        assert "6) Abdulbosid 1 200 000" in txt
+        # None of the non-qarz suppliers may appear in Qarz section!
+        for forbidden in ("Nafis", "Rustam", "Dilshod", "Bozor qassob", "Narimon", "Mirsaid"):
+            assert forbidden not in txt
+        # All 7 non-qarz suppliers sum into Nakladnoy: 500k + 700k + 800k + 900k + 1000k + 600k + 100k = 4 600 000
+        assert "Nakladnoy 4 600 000" in txt
+        assert "karta: 400 000" in txt
+
+    asyncio.run(_run_with_db(tmp_path, scenario))

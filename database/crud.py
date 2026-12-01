@@ -157,10 +157,13 @@ async def add_or_update_supplier(
     db: AsyncSession,
     display_name: str,
     aliases: str = "",
-    default_category: str = "qarz",
+    default_category: str = "nakladnoy",
     order_num: Optional[int] = None,
 ) -> SupplierConfig:
     """Add a new supplier config or update an existing one by display_name."""
+    clean_cat = (default_category or "nakladnoy").strip().lower()
+    if clean_cat not in ("qarz", "karta", "nakladnoy"):
+        clean_cat = "nakladnoy"
     existing = await db.scalar(
         select(SupplierConfig).where(SupplierConfig.display_name == display_name)
     )
@@ -173,14 +176,14 @@ async def add_or_update_supplier(
             order_num=order_num,
             display_name=display_name.strip(),
             aliases=alias_str,
-            default_category=default_category,
+            default_category=clean_cat,
             is_active=True,
         )
         db.add(existing)
     else:
         if aliases.strip():
             existing.aliases = aliases.strip()
-        existing.default_category = default_category
+        existing.default_category = clean_cat
         if order_num is not None:
             existing.order_num = order_num
         existing.is_active = True
@@ -1858,7 +1861,7 @@ async def update_supplier_aliases(
             order_num=order_num,
             display_name=clean_name,
             aliases=alias_str,
-            default_category="qarz",
+            default_category="nakladnoy",
             is_active=True,
         )
         db.add(target_cfg)
@@ -2024,7 +2027,7 @@ async def merge_suppliers(
         {
             "display_name": target_cfg.display_name,
             "aliases": target_cfg.aliases or "",
-            "default_category": target_cfg.default_category or "qarz",
+            "default_category": target_cfg.default_category or "nakladnoy",
             "order_num": int(target_cfg.order_num),
         }
         if target_cfg is not None
@@ -2039,7 +2042,7 @@ async def merge_suppliers(
                 {
                     "display_name": c.display_name,
                     "aliases": c.aliases or "",
-                    "default_category": c.default_category or "qarz",
+                    "default_category": c.default_category or "nakladnoy",
                     "order_num": int(c.order_num),
                 }
             )
@@ -2056,7 +2059,7 @@ async def merge_suppliers(
             order_num=order_num,
             display_name=target,
             aliases=alias_str,
-            default_category="qarz",
+            default_category="nakladnoy",
             is_active=True,
         )
         db.add(target_cfg)
@@ -2212,7 +2215,7 @@ async def undo_supplier_merge(
         before = snap["target_cfg_before"]
         target_cfg.display_name = str(before.get("display_name") or target_cfg.display_name)
         target_cfg.aliases = str(before.get("aliases") or "")
-        target_cfg.default_category = str(before.get("default_category") or "qarz")
+        target_cfg.default_category = str(before.get("default_category") or "nakladnoy")
         await db.flush()
 
     existing_cfgs = await list_suppliers(db, active_only=False)
@@ -2227,7 +2230,7 @@ async def undo_supplier_merge(
                 order_num=int(rem.get("order_num") or 100),
                 display_name=r_disp,
                 aliases=str(rem.get("aliases") or ""),
-                default_category=str(rem.get("default_category") or "qarz"),
+                default_category=str(rem.get("default_category") or "nakladnoy"),
                 is_active=True,
             )
         )
@@ -2312,7 +2315,7 @@ async def split_supplier(
                 order_num=order_num,
                 display_name=new_clean,
                 aliases="",
-                default_category="qarz",
+                default_category="nakladnoy",
                 is_active=True,
             )
         )

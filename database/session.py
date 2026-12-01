@@ -47,12 +47,18 @@ DEFAULT_SUPPLIERS = [
     },
     {
         "order_num": 5,
-        "display_name": "Alisa Pereches",
-        "aliases": "SAID AND PARTNERS GRUP ( МАСЛО),SAID AND PARTNERS GRUP,SAID AND PARTNERS,ALISA PERECHES",
+        "display_name": "Alisa / SAID GROUP",
+        "aliases": "SAID AND PARTNERS GRUP ( МАСЛО),SAID AND PARTNERS GRUP,SAID AND PARTNERS,SAID GROUP,ALISA PERECHES,ALISA,АЛИСА",
         "default_category": "qarz",
     },
     {
         "order_num": 6,
+        "display_name": "Abdulbosid",
+        "aliases": "ABDULBOSID,ABDULBOSID PISHLOQ,АБДУЛБОСИД,АБДУЛБОСИД ПИШЛОК,ABDULBOSIT",
+        "default_category": "qarz",
+    },
+    {
+        "order_num": 7,
         "display_name": "By Malika",
         "aliases": "BY MALIKA",
         "default_category": "karta",

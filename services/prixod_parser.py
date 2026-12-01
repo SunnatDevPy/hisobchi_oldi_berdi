@@ -88,7 +88,8 @@ def _match_supplier(
         if norm in aliases:
             return cfg
 
-    # Second substring match (longest alias first to avoid false positives)
+    # Second prefix/word-boundary match (longest alias first to avoid false positives
+    # like "BOZOR QASSOB" matching "QASSOB" or "MIRSAID" matching "SAID").
     best_cfg: Optional[SupplierConfig] = None
     best_len = 0
     for cfg in supplier_configs:
@@ -97,10 +98,17 @@ def _match_supplier(
         candidates = [cfg.display_name] + [a for a in cfg.aliases.split(",") if a.strip()]
         for cand in candidates:
             cand_norm = " ".join(cand.strip().upper().split())
-            if len(cand_norm) >= 4 and (cand_norm in norm or norm in cand_norm):
-                if len(cand_norm) > best_len:
-                    best_len = len(cand_norm)
-                    best_cfg = cfg
+            if len(cand_norm) < 4 or len(norm) < 4:
+                continue
+            starts_match = (
+                norm.startswith(cand_norm + " ")
+                or norm.startswith(cand_norm + "(")
+                or cand_norm.startswith(norm + " ")
+                or cand_norm.startswith(norm + "(")
+            )
+            if starts_match and len(cand_norm) > best_len:
+                best_len = len(cand_norm)
+                best_cfg = cfg
     return best_cfg
 
 

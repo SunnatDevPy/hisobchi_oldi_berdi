@@ -1013,8 +1013,9 @@ async def process_new_supplier_name(message: Message, state: FSMContext) -> None
     await state.set_state(SettingsStates.waiting_supplier_category)
     await message.answer(
         "Toifani yozing:\n"
-        "<code>qarz</code> — ITOG Qarz bo'limida alohida chiqadi\n"
-        "<code>karta</code> — ITOG Karta qatoriga tushadi",
+        "<code>nakladnoy</code> — ITOG Nakladnoy qatoriga tushadi (standart)\n"
+        "<code>karta</code> — ITOG Karta qatoriga tushadi\n"
+        "<code>qarz</code> — ITOG Qarz bo'limida doimiy qator bo'lib chiqadi",
         parse_mode="HTML",
     )
 
@@ -1024,8 +1025,8 @@ async def process_new_supplier_category(message: Message, state: FSMContext) -> 
     if await deny_if_unauthorized(message, ("admin",)):
         return
     cat = (message.text or "").strip().lower()
-    if cat not in ("qarz", "karta"):
-        cat = "qarz"
+    if cat not in ("nakladnoy", "karta", "qarz"):
+        cat = "nakladnoy"
     data = await state.get_data()
     name = data["new_supplier_name"]
     async with async_session_maker() as db:

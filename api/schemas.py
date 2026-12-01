@@ -173,7 +173,7 @@ class PrixodTextCreateRequest(BaseModel):
 class SupplierConfigCreateRequest(BaseModel):
     display_name: str = Field(..., min_length=1, max_length=255)
     aliases: str = Field(default="", max_length=1000)
-    default_category: str = Field(default="qarz", max_length=32)
+    default_category: str = Field(default="nakladnoy", max_length=32)
 
 
 class SupplierMergeRequest(BaseModel):

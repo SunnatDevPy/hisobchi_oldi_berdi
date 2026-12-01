@@ -51,7 +51,7 @@ class SupplierConfig(Base):
     order_num: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     display_name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     aliases: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    default_category: Mapped[str] = mapped_column(String(32), nullable=False, default="qarz")
+    default_category: Mapped[str] = mapped_column(String(32), nullable=False, default="nakladnoy")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
