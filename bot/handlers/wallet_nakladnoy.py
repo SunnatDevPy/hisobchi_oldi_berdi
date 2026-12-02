@@ -148,12 +148,12 @@ def render_status_text(summary: SessionSummary) -> str:
     if summary.noncash_nakladnoys:
         lines.append("-------------------------------")
         lines.append(
-            f"💳🏦 <b>Karta / Perechesleniya ({len(summary.noncash_nakladnoys)} ta — naqd puldan ayrilmagan):</b>"
+            f"💳🏦🏪 <b>Karta / Perechesleniya / Kassa ({len(summary.noncash_nakladnoys)} ta — qo'ldagi puldan ayrilmagan):</b>"
         )
         for idx, n in enumerate(summary.noncash_nakladnoys, start=1):
             tm = format_local_dt(n.created_at, "%H:%M")
             pm = (getattr(n, "payment_method", "cash") or "cash").lower()
-            pm_icon = "💳" if pm == "card" else "🏦"
+            pm_icon = "💳" if pm == "card" else ("🏪" if pm == "kassa" else "🏦")
             where = "" if n.group_message_id else " 💾"
             lines.append(
                 f"{idx}) {pm_icon} {html.escape(n.supplier_name)} — <b>{format_uzs(n.amount)}</b> <i>({tm})</i>{where}"
@@ -162,6 +162,8 @@ def render_status_text(summary: SessionSummary) -> str:
             lines.append(f"• Karta jami: <b>{format_uzs(summary.total_card_spent)} so'm</b>")
         if summary.total_transfer_spent > 0:
             lines.append(f"• Perechesleniya jami: <b>{format_uzs(summary.total_transfer_spent)} so'm</b>")
+        if getattr(summary, "total_kassa_spent", 0.0) > 0:
+            lines.append(f"• Kassa orqali (kassaga qarz): <b>{format_uzs(summary.total_kassa_spent)} so'm</b>")
 
     if summary.debt_nakladnoys:
         lines.append("-------------------------------")
@@ -204,8 +206,15 @@ def render_status_text(summary: SessionSummary) -> str:
         lines.append(f"• Karta orqali: <b>{format_uzs(summary.total_card_spent)} so'm</b>")
     if summary.total_transfer_spent > 0:
         lines.append(f"• Perechesleniya orqali: <b>{format_uzs(summary.total_transfer_spent)} so'm</b>")
+    if getattr(summary, "total_kassa_spent", 0.0) > 0:
+        lines.append(f"• Kassa orqali (kassaga qarz): <b>{format_uzs(summary.total_kassa_spent)} so'm</b>")
     if summary.noncash_nakladnoys:
-        all_paid_total = summary.total_nakladnoy_spent + summary.total_card_spent + summary.total_transfer_spent
+        all_paid_total = (
+            summary.total_nakladnoy_spent
+            + summary.total_card_spent
+            + summary.total_transfer_spent
+            + getattr(summary, "total_kassa_spent", 0.0)
+        )
         lines.append(f"• Barcha to'lovlar jami: <b>{format_uzs(all_paid_total)} so'm</b>")
     lines.append(f"• Kassa qarzi qoldig'i: <b>{format_uzs(summary.total_kassa_debt_outstanding)} so'm</b>")
     if summary.all_unpaid_debt_count > 0:
@@ -255,6 +264,9 @@ def render_nakladnoy_group_caption(
         elif pm == "transfer":
             paid_head = "✅ <b>[QARZ TO'LANDI — O'TKAZMA]</b>"
             paid_state = f"🏦 Holat: <b>PERECHESLENIYA BILAN TO'LANDI ({paid_ts})</b>"
+        elif pm == "kassa":
+            paid_head = "✅ <b>[QARZ TO'LANDI — KASSA]</b>"
+            paid_state = f"🏪 Holat: <b>KASSA ORQALI TO'LANDI ({paid_ts})</b>"
         else:
             paid_head = "✅ <b>[QARZ TO'LANDI]</b>"
             paid_state = f"✅ Holat: <b>TO'LANDI ({paid_ts})</b>"
@@ -273,13 +285,19 @@ def render_nakladnoy_group_caption(
         header_tag = "💳 <b>[KARTA ORQALI TO'LANDI]</b>\n"
     elif pm == "transfer":
         header_tag = "🏦 <b>[PERECHESLENIYA / O'TKAZMA]</b>\n"
+    elif pm == "kassa":
+        header_tag = "🏪 <b>[KASSA ORQALI TO'LANDI]</b>\n"
     else:
         header_tag = ""
 
     pm_line = (
         "\n💳 To'lov turi: <b>Karta (naqdsiz)</b>"
         if pm == "card"
-        else ("\n🏦 To'lov turi: <b>Perechesleniya (o'tkazma)</b>" if pm == "transfer" else "")
+        else (
+            "\n🏦 To'lov turi: <b>Perechesleniya (o'tkazma)</b>"
+            if pm == "transfer"
+            else ("\n🏪 To'lov turi: <b>Kassa (kassaga qarz)</b>" if pm == "kassa" else "")
+        )
     )
     return (
         f"{header_tag}📸 <b>Nakladnoy {num_lbl}</b>\n"
@@ -957,7 +975,11 @@ def _format_balance_summary_block(summary: SessionSummary) -> str:
         lines.append(f"💳 Karta (naqdsiz): <b>{format_uzs(summary.total_card_spent)} so'm</b>")
     if summary.total_transfer_spent > 0:
         lines.append(f"🏦 Perechesleniya (naqdsiz): <b>{format_uzs(summary.total_transfer_spent)} so'm</b>")
+    if getattr(summary, "total_kassa_spent", 0.0) > 0:
+        lines.append(f"🏪 Kassa orqali (kassaga qarz): <b>{format_uzs(summary.total_kassa_spent)} so'm</b>")
     lines.append(f"💰 <b>Qo'lda qolgani: {format_uzs(summary.expected_cash)} so'm</b>")
+    if summary.total_kassa_debt_outstanding > 0:
+        lines.append(f"🏦 Kassa qarzi qoldig'i: <b>{format_uzs(summary.total_kassa_debt_outstanding)} so'm</b>")
     return "\n".join(lines)
 
 
@@ -1315,6 +1337,8 @@ async def _finalize_nakladnoy_confirmation(
         toast = "💳 Karta orqali saqlandi!"
     elif pm == "transfer":
         toast = "🏦 Perechesleniya saqlandi!"
+    elif pm == "kassa":
+        toast = "🏪 Kassa orqali saqlandi (kassaga qarz)!"
     else:
         toast = "✅ Saqlandi!"
     await _safe_cb_answer(cb, toast)
@@ -1341,6 +1365,8 @@ async def _finalize_nakladnoy_confirmation(
             header = f"💳 <b>Karta orqali saqlandi! ({num_lbl})</b>"
         elif pm == "transfer":
             header = f"🏦 <b>Perechesleniya saqlandi! ({num_lbl})</b>"
+        elif pm == "kassa":
+            header = f"🏪 <b>Kassa orqali saqlandi! ({num_lbl})</b>"
         else:
             header = f"✅ <b>Tasdiqlandi! ({num_lbl})</b>"
         posted, group_notice = await _post_payment_to_group(
@@ -1356,6 +1382,11 @@ async def _finalize_nakladnoy_confirmation(
             reply_kb = auto_confirmed_nakladnoy_kb(
                 payment.id, sent_to_group=posted, is_debt=False, payment_method="transfer"
             )
+        elif pm == "kassa":
+            group_notice += "\n🏪 <i>To'lov turi: Kassa (qo'ldagi puldan ayrilmadi, kassa qarziga qo'shildi)</i>"
+            reply_kb = auto_confirmed_nakladnoy_kb(
+                payment.id, sent_to_group=posted, is_debt=False, payment_method="kassa"
+            )
     else:
         if pm == "card":
             header = f"💳 <b>Karta orqali saqlandi! ({num_lbl})</b>"
@@ -1368,6 +1399,12 @@ async def _finalize_nakladnoy_confirmation(
             group_notice = (
                 "<i>(Nakladnoy guruhi ulanmagan — faqat bazaga saqlandi)</i>\n"
                 "🏦 <i>To'lov turi: Perechesleniya / o'tkazma (qo'ldagi puldan ayrilmadi)</i>"
+            )
+        elif pm == "kassa":
+            header = f"🏪 <b>Kassa orqali saqlandi! ({num_lbl})</b>"
+            group_notice = (
+                "<i>(Nakladnoy guruhi ulanmagan — faqat bazaga saqlandi)</i>\n"
+                "🏪 <i>To'lov turi: Kassa (qo'ldagi puldan ayrilmadi, kassa qarziga qo'shildi)</i>"
             )
         else:
             header = f"✅ <b>Tasdiqlandi! ({num_lbl})</b>"
@@ -1576,12 +1613,14 @@ async def _handle_set_payment_method(cb: CallbackQuery, payment_id: int, pm: str
             "cash": "✅ [QARZ TO'LANDI]",
             "card": "✅ [QARZ TO'LANDI — KARTA]",
             "transfer": "✅ [QARZ TO'LANDI — O'TKAZMA]",
+            "kassa": "✅ [QARZ TO'LANDI — KASSA]",
         }
     else:
         tag_map = {
             "cash": "💵 [NAQD TO'LANDI]",
             "card": "💳 [KARTA ORQALI TO'LANDI]",
             "transfer": "🏦 [PERECHESLENIYA / O'TKAZMA]",
+            "kassa": "🏪 [KASSA ORQALI TO'LANDI]",
         }
     sync_msg = _schedule_group_sync(cb.bot, payment, tag=tag_map.get(actual_pm, ""), delay=0.0)
     moved_line = "\n📅 <i>O'tgan kundan bugungi kassaga yozildi</i>" if moved_to_today else ""
@@ -1602,6 +1641,14 @@ async def _handle_set_payment_method(cb: CallbackQuery, payment_id: int, pm: str
         )
         note_line = "\n<i>(Qo'ldagi puldan ayrilmadi)</i>"
         toast = "🏦 Perechesleniya saqlandi!"
+    elif actual_pm == "kassa":
+        heading = (
+            f"🏪 <b>Qarz kassa orqali to'landi! (#{payment.id})</b>"
+            if was_debt
+            else f"🏪 <b>Kassa to'lovga o'tkazildi! (#{payment.id})</b>"
+        )
+        note_line = "\n<i>(Qo'ldagi puldan ayrilmadi, kassaga qarz qo'shildi)</i>"
+        toast = "🏪 Kassa orqali saqlandi (kassaga qarz)!"
     else:
         heading = (
             f"💵 <b>Qarz to'landi! (#{payment.id})</b>"

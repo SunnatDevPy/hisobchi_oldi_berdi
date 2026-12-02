@@ -60,11 +60,11 @@ def today_iso() -> str:
     return now_local().strftime("%Y-%m-%d")
 
 
-VALID_PAYMENT_METHODS = ("cash", "card", "transfer")
+VALID_PAYMENT_METHODS = ("cash", "card", "transfer", "kassa")
 
 
 def normalize_payment_method(payment_method: Optional[str]) -> str:
-    """Normalize payment_method to one of cash | card | transfer (defaults to cash)."""
+    """Normalize payment_method to one of cash | card | transfer | kassa (defaults to cash)."""
     val = (payment_method or "cash").strip().lower()
     return val if val in VALID_PAYMENT_METHODS else "cash"
 
@@ -91,6 +91,7 @@ class SessionSummary:
     noncash_nakladnoys: List[NakladnoyPayment] = field(default_factory=list)
     total_card_spent: float = 0.0
     total_transfer_spent: float = 0.0
+    total_kassa_spent: float = 0.0
     expense_today: float = 0.0
     main_return_today: float = 0.0
     reconciliations: List[CashReconciliation] = field(default_factory=list)
@@ -307,7 +308,7 @@ def effective_tx_local_date(
 
 
 async def get_outstanding_kassa_debt(db: AsyncSession) -> float:
-    """Compute cumulative unpaid debt borrowed from Kassa across all non-deleted records."""
+    """Compute cumulative unpaid debt borrowed from Kassa (manual kassa_debt + kassa-paid nakladnoys - repayments)."""
     txs = (
         await db.scalars(
             select(CashTransaction).where(
@@ -316,13 +317,23 @@ async def get_outstanding_kassa_debt(db: AsyncSession) -> float:
             )
         )
     ).all()
-    debt = sum(t.amount for t in txs if t.source_type == "kassa_debt")
-    repaid = sum(t.amount for t in txs if t.source_type == "kassa_repay")
+    nak_kassa_sum = float(
+        await db.scalar(
+            select(func.coalesce(func.sum(NakladnoyPayment.amount), 0)).where(
+                NakladnoyPayment.status == "confirmed",
+                NakladnoyPayment.is_debt.is_(False),
+                NakladnoyPayment.payment_method == "kassa",
+            )
+        )
+        or 0.0
+    )
+    debt = sum(float(t.amount) for t in txs if t.source_type == "kassa_debt") + nak_kassa_sum
+    repaid = sum(float(t.amount) for t in txs if t.source_type == "kassa_repay")
     return debt - repaid
 
 
 async def get_kassa_debt_stats(db: AsyncSession, limit: int = 10) -> dict:
-    """Return total borrowed from Kassa, total repaid/given back, balance, and recent history."""
+    """Return total borrowed from Kassa (including kassa-paid nakladnoys), total repaid, balance, and recent history."""
     txs = list(
         (
             await db.scalars(
@@ -335,13 +346,29 @@ async def get_kassa_debt_stats(db: AsyncSession, limit: int = 10) -> dict:
             )
         ).all()
     )
-    total_borrowed = sum(t.amount for t in txs if t.source_type == "kassa_debt")
-    total_repaid = sum(t.amount for t in txs if t.source_type == "kassa_repay")
+    kassa_naks = list(
+        (
+            await db.scalars(
+                select(NakladnoyPayment)
+                .where(
+                    NakladnoyPayment.status == "confirmed",
+                    NakladnoyPayment.is_debt.is_(False),
+                    NakladnoyPayment.payment_method == "kassa",
+                )
+                .order_by(desc(NakladnoyPayment.id))
+            )
+        ).all()
+    )
+    nak_kassa_total = sum(float(n.amount) for n in kassa_naks)
+    total_borrowed = sum(float(t.amount) for t in txs if t.source_type == "kassa_debt") + nak_kassa_total
+    total_repaid = sum(float(t.amount) for t in txs if t.source_type == "kassa_repay")
     return {
         "total_borrowed": total_borrowed,
         "total_repaid": total_repaid,
         "outstanding": total_borrowed - total_repaid,
         "recent_txs": txs[:limit],
+        "nakladnoy_kassa_total": nak_kassa_total,
+        "nakladnoy_kassa_count": len(kassa_naks),
     }
 
 
@@ -440,7 +467,8 @@ async def compute_session_summary(
     noncash_nakladnoys = [
         n
         for n in all_confirmed
-        if not n.is_debt and normalize_payment_method(getattr(n, "payment_method", "cash")) in ("card", "transfer")
+        if not n.is_debt
+        and normalize_payment_method(getattr(n, "payment_method", "cash")) in ("card", "transfer", "kassa")
     ]
     debt_nakladnoys = [n for n in all_confirmed if n.is_debt]
 
@@ -461,6 +489,11 @@ async def compute_session_summary(
         n.amount
         for n in noncash_nakladnoys
         if normalize_payment_method(getattr(n, "payment_method", "cash")) == "transfer"
+    )
+    total_kassa_spent = sum(
+        n.amount
+        for n in noncash_nakladnoys
+        if normalize_payment_method(getattr(n, "payment_method", "cash")) == "kassa"
     )
     total_debt_nakladnoy = sum(n.amount for n in debt_nakladnoys)
     expected_cash = total_available_inflow - total_nakladnoy_spent - expense_today
@@ -514,6 +547,7 @@ async def compute_session_summary(
         noncash_nakladnoys=noncash_nakladnoys,
         total_card_spent=total_card_spent,
         total_transfer_spent=total_transfer_spent,
+        total_kassa_spent=total_kassa_spent,
         expense_today=expense_today,
         main_return_today=main_return_today,
         reconciliations=recs,
@@ -861,7 +895,11 @@ async def mark_nakladnoy_as_paid(
     payment.paid_at = now_local()
     await db.commit()
     await db.refresh(payment)
-    pm_suffix = " [KARTA]" if pm == "card" else (" [O'TKAZMA]" if pm == "transfer" else "")
+    pm_suffix = (
+        " [KARTA]"
+        if pm == "card"
+        else (" [O'TKAZMA]" if pm == "transfer" else (" [KASSA]" if pm == "kassa" else ""))
+    )
     await log_action(
         db,
         "mark_paid",
@@ -902,7 +940,7 @@ async def set_nakladnoy_payment_method(
     await db.commit()
     await db.refresh(payment)
     if old_pm != pm:
-        pm_tags = {"cash": "NAQD", "card": "KARTA", "transfer": "O'TKAZMA"}
+        pm_tags = {"cash": "NAQD", "card": "KARTA", "transfer": "O'TKAZMA", "kassa": "KASSA"}
         await log_action(
             db,
             f"confirm_{pm}" if pm != "cash" else "confirm_cash",

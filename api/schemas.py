@@ -92,7 +92,7 @@ class NakladnoyUpdateRequest(BaseModel):
 
 
 class PaymentMethodRequest(BaseModel):
-    payment_method: str = Field(..., pattern="^(cash|card|transfer)$")
+    payment_method: str = Field(..., pattern="^(cash|card|transfer|kassa)$")
     amount: Optional[float] = Field(default=None, gt=0)
 
 
@@ -112,6 +112,7 @@ class StatusSummaryResponse(BaseModel):
     total_nakladnoy_spent: float
     total_card_spent: float
     total_transfer_spent: float
+    total_kassa_spent: float = 0.0
     total_debt_nakladnoy: float
     expected_cash: float
     total_kassa_debt_outstanding: float

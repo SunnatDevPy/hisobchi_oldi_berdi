@@ -2407,6 +2407,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                         icon: const Icon(Icons.account_balance_rounded),
                         label: const Text("O'tkazma"),
                       ),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: AppTokens.brandSky),
+                        onPressed: valid ? () => submitWith('kassa') : null,
+                        icon: const Icon(Icons.storefront_rounded),
+                        label: const Text('Kassa (kassaga qarz)'),
+                      ),
                     ],
                   ),
                 ),
@@ -3480,6 +3488,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
           (n.isDebt || n.paymentMethod != 'transfer')) {
         return false;
       }
+      if (_filterMode == 'kassa' &&
+          (n.isDebt || n.paymentMethod != 'kassa')) {
+        return false;
+      }
       if (_filterMode == 'debt' && !n.isDebt) {
         return false;
       }
@@ -3605,6 +3617,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
             final transferCnt = s.nakladnoys
                 .where((n) => !n.isDebt && n.paymentMethod == 'transfer')
                 .length;
+            final kassaCnt = s.nakladnoys
+                .where((n) => !n.isDebt && n.paymentMethod == 'kassa')
+                .length;
             final debtCnt = s.nakladnoys.where((n) => n.isDebt).length;
 
             return Row(
@@ -3647,6 +3662,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                         icon: Icons.account_balance_rounded,
                         accentColor: AppTokens.transferPurple,
                         badge: '$transferCnt',
+                      ),
+                      CustomDropdownOption<String>(
+                        value: 'kassa',
+                        label: 'Kassa',
+                        subtitle: "Kassadan to'langan (kassaga qarz)",
+                        icon: Icons.storefront_rounded,
+                        accentColor: AppTokens.brandSky,
+                        badge: '$kassaCnt',
                       ),
                       CustomDropdownOption<String>(
                         value: 'debt',
@@ -3794,6 +3817,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
         naks.where((n) => !n.isDebt && n.paymentMethod == 'card').length;
     final transferCnt =
         naks.where((n) => !n.isDebt && n.paymentMethod == 'transfer').length;
+    final kassaCnt =
+        naks.where((n) => !n.isDebt && n.paymentMethod == 'kassa').length;
     final debtCnt = naks.where((n) => n.isDebt).length;
 
     return Column(
@@ -3849,6 +3874,17 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
             ),
           ],
         ),
+        if (kassaCnt > 0 || s.totalKassaSpent > 0) ...[
+          const SizedBox(height: 12),
+          _miniNakStatCard(
+            label: 'Kassa (kassaga qarz)',
+            amount: s.totalKassaSpent,
+            count: kassaCnt,
+            icon: Icons.storefront_rounded,
+            color: AppTokens.brandSky,
+            filterKey: 'kassa',
+          ),
+        ],
       ],
     );
   }
@@ -8287,6 +8323,8 @@ class _NakladnoyDetailSheetState extends State<NakladnoyDetailSheet> {
         return '💳 Karta orqali';
       case 'transfer':
         return "🏦 Perechesleniya (O'tkazma)";
+      case 'kassa':
+        return '🏪 Kassa orqali (kassaga qarz)';
       default:
         return '💵 Naqd pul';
     }
@@ -12497,7 +12535,9 @@ class _SplitSupplierSheetState extends State<SplitSupplierSheet> {
                                   ? 'Karta'
                                   : it.paymentMethod == 'transfer'
                                       ? "O'tkazma"
-                                      : 'Naqd';
+                                      : it.paymentMethod == 'kassa'
+                                          ? 'Kassa'
+                                          : 'Naqd';
                           final dateLbl = (it.reportDate != null &&
                                   it.reportDate!.isNotEmpty)
                               ? '${it.reportDate} ${it.timeHm}'.trim()
@@ -12958,6 +12998,9 @@ class _SupplierProfileSheetState extends State<SupplierProfileSheet> {
       if (_filter == 'card') return !n.isDebt && n.paymentMethod == 'card';
       if (_filter == 'transfer') {
         return !n.isDebt && n.paymentMethod == 'transfer';
+      }
+      if (_filter == 'kassa') {
+        return !n.isDebt && n.paymentMethod == 'kassa';
       }
       if (_filter == 'debt') return n.isDebt;
       return true;
@@ -13444,6 +13487,11 @@ class _SupplierProfileSheetState extends State<SupplierProfileSheet> {
                             _filterPill('card', 'Karta ($cardCnt)'),
                             const SizedBox(width: 6),
                             _filterPill('transfer', "O'tkazma ($xferCnt)"),
+                            const SizedBox(width: 6),
+                            _filterPill(
+                              'kassa',
+                              "Kassa (${((d?['items'] as List?) ?? const []).where((e) => e is Map && e['is_debt'] != true && (e['payment_method'] ?? '').toString() == 'kassa').length})",
+                            ),
                             const SizedBox(width: 6),
                             _filterPill('debt', 'Qarzga ($debtCnt)'),
                           ],

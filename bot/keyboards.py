@@ -196,6 +196,12 @@ def nakladnoy_confirm_kb(
                     callback_data=f"nak:save_debt:{payment_id}",
                 ),
                 InlineKeyboardButton(
+                    text="🏪 Kassa",
+                    callback_data=f"nak:save_pm:{payment_id}:kassa",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
                     text="💳 Karta",
                     callback_data=f"nak:save_pm:{payment_id}:card",
                 ),
@@ -231,9 +237,18 @@ def _payment_method_row(
     """Row of payment-mode selector buttons with active-state checkmark."""
     cur = (current_pm or "cash").strip().lower()
     items = (
-        [("cash", "💵 Naqd"), ("card", "💳 Karta"), ("transfer", "🏦 O'tkazma")]
+        [
+            ("cash", "💵 Naqd"),
+            ("card", "💳 Karta"),
+            ("transfer", "🏦 O'tkazma"),
+            ("kassa", "🏪 Kassa"),
+        ]
         if include_cash
-        else [("card", "💳 Karta"), ("transfer", "🏦 O'tkazma")]
+        else [
+            ("card", "💳 Karta"),
+            ("transfer", "🏦 O'tkazma"),
+            ("kassa", "🏪 Kassa"),
+        ]
     )
     return [
         InlineKeyboardButton(
@@ -555,8 +570,8 @@ def edit_items_list_kb(
     for n in noncash_nakladnoys:
         sup = n.supplier_name[:16]
         pm = (getattr(n, "payment_method", "cash") or "cash").lower()
-        icon = "💳" if pm == "card" else "🏦"
-        tag = "KARTA" if pm == "card" else "O'TKAZMA"
+        icon = "💳" if pm == "card" else ("🏪" if pm == "kassa" else "🏦")
+        tag = "KARTA" if pm == "card" else ("KASSA" if pm == "kassa" else "O'TKAZMA")
         buttons.append(
             [
                 InlineKeyboardButton(

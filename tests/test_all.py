@@ -4396,3 +4396,143 @@ def test_itog_strict_qarz_only_six_permanent_suppliers(tmp_path: Path):
         assert "karta: 400 000" in txt
 
     asyncio.run(_run_with_db(tmp_path, scenario))
+
+
+def test_nakladnoy_kassa_payment_preserves_balance_and_adds_kassa_debt(tmp_path, monkeypatch):
+    """Paying nakladnoy via 'kassa' keeps hand balance unchanged while increasing Kassa debt, and syncs on edit/switch/repay."""
+    import api.app as api_app_mod
+    import api.auth as api_auth_mod
+    import api.deps as api_deps_mod
+    import httpx
+    from bot.auth import clear_role_cache
+    from config import get_settings
+    from services.excel_export import build_session_excel
+
+    db_file = tmp_path / "kassa_pay_test.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    monkeypatch.setenv("BOT_TOKEN", "123456:TESTTOKEN")
+    monkeypatch.setenv("ADMIN_IDS", "8888")
+    monkeypatch.setenv("ALLOWED_USERS", "8888")
+    get_settings.cache_clear()
+    api_auth_mod.clear_auth_memory_state()
+    clear_role_cache()
+
+    async def scenario():
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(api_auth_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_deps_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_app_mod, "async_session_maker", maker)
+
+        try:
+            app = api_app_mod.create_api_app()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://testserver",
+            ) as client:
+                code = api_auth_mod.create_login_code(8888)
+                tok = (await client.post("/auth/login", json={"code": code})).json()["access_token"]
+                headers = {"Authorization": f"Bearer {tok}"}
+
+                # 1. Add 1,000,000 main cash in hand
+                r_in = await client.post(
+                    "/cash",
+                    json={"amount": 1_000_000, "source_type": "main", "note": "Boshlangich"},
+                    headers=headers,
+                )
+                assert r_in.status_code == 200
+
+                # 2. Create nakladnoy paid via Kassa (400,000)
+                r_k = await client.post(
+                    "/nakladnoy",
+                    data={
+                        "supplier_name": "Nafis",
+                        "amount": "400000",
+                        "payment_mode": "kassa",
+                        "send_to_group": "false",
+                    },
+                    headers=headers,
+                )
+                assert r_k.status_code == 200
+                nafis_id = r_k.json()["nakladnoy"]["id"]
+                assert r_k.json()["nakladnoy"]["payment_method"] == "kassa"
+                assert r_k.json()["nakladnoy"]["is_debt"] is False
+
+                st1 = (await client.get("/status", headers=headers)).json()
+                assert st1["expected_cash"] == 1_000_000.0
+                assert st1["total_kassa_spent"] == 400_000.0
+                assert st1["total_kassa_debt_outstanding"] == 400_000.0
+
+                # 3. Create supplier debt (300,000) and partially pay 150,000 via Kassa
+                r_d = await client.post(
+                    "/nakladnoy",
+                    data={
+                        "supplier_name": "Rustam",
+                        "amount": "300000",
+                        "payment_mode": "debt",
+                        "send_to_group": "false",
+                    },
+                    headers=headers,
+                )
+                assert r_d.status_code == 200
+                rustam_id = r_d.json()["nakladnoy"]["id"]
+
+                r_pp = await client.post(
+                    f"/nakladnoy/{rustam_id}/paid",
+                    json={"payment_method": "kassa", "amount": 150_000},
+                    headers=headers,
+                )
+                assert r_pp.status_code == 200
+                st2 = (await client.get("/status", headers=headers)).json()
+                assert st2["expected_cash"] == 1_000_000.0
+                assert st2["total_kassa_spent"] == 550_000.0
+                assert st2["total_kassa_debt_outstanding"] == 550_000.0
+
+                # 4. Edit Nafis kassa nakladnoy from 400k -> 450k => Kassa debt auto-updates to 600k
+                r_ed = await client.patch(
+                    f"/nakladnoy/{nafis_id}",
+                    json={"amount": 450_000},
+                    headers=headers,
+                )
+                assert r_ed.status_code == 200
+                st3 = (await client.get("/status", headers=headers)).json()
+                assert st3["expected_cash"] == 1_000_000.0
+                assert st3["total_kassa_spent"] == 600_000.0
+                assert st3["total_kassa_debt_outstanding"] == 600_000.0
+
+                # 5. Export daily Excel cleanly includes kassa payment
+                async with maker() as db:
+                    summ = await compute_session_summary(db)
+                    xls = build_session_excel(summ)
+                    assert len(xls) > 1000
+
+                # 6. Repay 600,000 to Kassa => expected_cash drops to 400,000 and kassa debt becomes 0
+                r_rep = await client.post(
+                    "/cash",
+                    json={"amount": 600_000, "source_type": "kassa_repay", "note": "Kassaga qaytarildi"},
+                    headers=headers,
+                )
+                assert r_rep.status_code == 200
+                st4 = (await client.get("/status", headers=headers)).json()
+                assert st4["expected_cash"] == 400_000.0
+                assert st4["total_kassa_debt_outstanding"] == 0.0
+
+                # 7. Switch Nafis (450k) from kassa to card => total_kassa_spent=150k, total_card_spent=450k
+                r_sw = await client.post(
+                    f"/nakladnoy/{nafis_id}/payment-method",
+                    json={"payment_method": "card"},
+                    headers=headers,
+                )
+                assert r_sw.status_code == 200
+                st5 = (await client.get("/status", headers=headers)).json()
+                assert st5["total_kassa_spent"] == 150_000.0
+                assert st5["total_card_spent"] == 450_000.0
+        finally:
+            await eng.dispose()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        api_auth_mod.clear_auth_memory_state()
+        clear_role_cache()
+        get_settings.cache_clear()

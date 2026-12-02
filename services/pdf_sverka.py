@@ -149,6 +149,7 @@ def generate_supplier_sverka_pdf(profile: dict[str, Any]) -> bytes:
         "cash": "Naqd",
         "card": "Karta",
         "transfer": "O'tkazma",
+        "kassa": "Kassa",
     }
 
     if not shown:

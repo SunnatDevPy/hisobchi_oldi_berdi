@@ -2114,4 +2114,81 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Sahifa 1 / 2'), findsOneWidget);
   });
+
+  testWidgets(
+      'PaymentModeSelector and NakladnoyListCard support Kassa payment mode',
+      (WidgetTester tester) async {
+    String selected = 'cash';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: StatefulBuilder(
+          builder: (ctx, setLocal) => Scaffold(
+            body: Column(
+              children: [
+                PaymentModeSelector(
+                  selectedMode: selected,
+                  onChanged: (m) => setLocal(() => selected = m),
+                ),
+                NakladnoyListCard(
+                  item: const NakladnoyItem(
+                    id: 1,
+                    sessionId: 1,
+                    displayNum: '#1',
+                    supplierName: 'Nafis',
+                    amount: 400000,
+                    paymentMethod: 'kassa',
+                    isDebt: false,
+                    note: '',
+                    hasPhoto: false,
+                    inGroup: true,
+                    createdAt: '2026-12-02 15:00',
+                    timeHm: '15:00',
+                  ),
+                  onTap: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Kassa'), findsNWidgets(2));
+    await tester.tap(find.text('Kassa').first);
+    await tester.pumpAndSettle();
+
+    expect(selected, equals('kassa'));
+    expect(
+      find.textContaining("kassaga qarz bo'lib qoladi"),
+      findsOneWidget,
+    );
+
+    final summary = StatusSummary.fromJson({
+      'session_id': 1,
+      'report_date': '2026-12-02',
+      'session_status': 'open',
+      'opening_balance': 1000000,
+      'main_cash_in': 0,
+      'kassa_debt_today': 0,
+      'kassa_repay_today': 0,
+      'total_available_inflow': 1000000,
+      'total_nakladnoy_spent': 0,
+      'total_card_spent': 0,
+      'total_transfer_spent': 0,
+      'total_kassa_spent': 400000,
+      'total_debt_nakladnoy': 0,
+      'expected_cash': 1000000,
+      'total_kassa_debt_outstanding': 400000,
+      'all_unpaid_debt_count': 0,
+      'all_unpaid_debt_total': 0,
+      'group_info': {'nakladnoy': false, 'prixod': false, 'kassa': false},
+      'cash_transactions': [],
+      'nakladnoys': [],
+    });
+    expect(summary.totalKassaSpent, equals(400000));
+    expect(summary.totalKassaDebtOutstanding, equals(400000));
+    expect(summary.expectedCash, equals(1000000));
+  });
 }

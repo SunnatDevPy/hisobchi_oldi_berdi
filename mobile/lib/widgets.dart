@@ -3281,6 +3281,13 @@ class PaymentModeSelector extends StatelessWidget {
       'color': AppTokens.transferPurple,
     },
     {
+      'key': 'kassa',
+      'label': 'Kassa',
+      'icon': Icons.storefront_rounded,
+      'sub': "Balansdan ayrilmaydi — kassaga qarz bo'lib qoladi",
+      'color': AppTokens.brandSky,
+    },
+    {
       'key': 'debt',
       'label': 'Qarzga',
       'icon': Icons.push_pin_rounded,
@@ -3288,6 +3295,84 @@ class PaymentModeSelector extends StatelessWidget {
       'color': AppTokens.debtAmber,
     },
   ];
+
+  Widget _buildModeBtn(
+    BuildContext context,
+    Map<String, dynamic> m,
+  ) {
+    final key = m['key'] as String;
+    final isSelected = key == selectedMode;
+    final c = m['color'] as Color;
+    final (fg, bg, border) = AppTokens.semanticSurface(context, c);
+    final ic = m['icon'] as IconData;
+
+    return TactileScaleTap(
+      pressedScale: 0.95,
+      haptic: false,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onChanged(key);
+          },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+            decoration: BoxDecoration(
+              color: isSelected ? bg : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: isSelected ? border : Colors.transparent,
+                width: 1.5,
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedScale(
+                      scale: isSelected ? 1.12 : 1.0,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutBack,
+                      child: Icon(
+                        ic,
+                        size: 18,
+                        color: isSelected ? fg : textSecondaryOf(context),
+                      ),
+                    ),
+                    if (isSelected) ...[
+                      const SizedBox(width: 3),
+                      Icon(Icons.check_circle_rounded, size: 12, color: fg),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 4),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    m['label'] as String,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontWeight:
+                          isSelected ? FontWeight.w900 : FontWeight.w700,
+                      fontSize: 12.5,
+                      color: isSelected ? fg : textPrimaryOf(context),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3299,6 +3384,8 @@ class PaymentModeSelector extends StatelessWidget {
     final (activeFg, activeBg, activeBorder) =
         AppTokens.semanticSurface(context, baseColor);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final topRow = modes.take(3).toList();
+    final bottomRow = modes.skip(3).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3318,94 +3405,33 @@ class PaymentModeSelector extends StatelessWidget {
                   isDark ? AppTokens.cardBorderDark : AppTokens.cardBorderLight,
             ),
           ),
-          child: Row(
-            children: List.generate(modes.length, (i) {
-              final m = modes[i];
-              final key = m['key'] as String;
-              final isSelected = key == selectedMode;
-              final c = m['color'] as Color;
-              final (fg, bg, border) = AppTokens.semanticSurface(context, c);
-              final ic = m['icon'] as IconData;
-
-              return Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(right: i < modes.length - 1 ? 6 : 0),
-                  child: TactileScaleTap(
-                    pressedScale: 0.95,
-                    haptic: false,
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          onChanged(key);
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          curve: Curves.easeOutCubic,
-                          padding: const EdgeInsets.symmetric(
-                              vertical: 9, horizontal: 4),
-                          decoration: BoxDecoration(
-                            color: isSelected ? bg : Colors.transparent,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isSelected ? border : Colors.transparent,
-                              width: 1.5,
-                            ),
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  AnimatedScale(
-                                    scale: isSelected ? 1.12 : 1.0,
-                                    duration:
-                                        const Duration(milliseconds: 180),
-                                    curve: Curves.easeOutBack,
-                                    child: Icon(
-                                      ic,
-                                      size: 18,
-                                      color: isSelected
-                                          ? fg
-                                          : textSecondaryOf(context),
-                                    ),
-                                  ),
-                                  if (isSelected) ...[
-                                    const SizedBox(width: 3),
-                                    Icon(Icons.check_circle_rounded,
-                                        size: 12, color: fg),
-                                  ],
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  m['label'] as String,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontWeight: isSelected
-                                        ? FontWeight.w900
-                                        : FontWeight.w700,
-                                    fontSize: 12.5,
-                                    color:
-                                        isSelected ? fg : textPrimaryOf(context),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: List.generate(topRow.length, (i) {
+                  return Expanded(
+                    child: Padding(
+                      padding:
+                          EdgeInsets.only(right: i < topRow.length - 1 ? 6 : 0),
+                      child: _buildModeBtn(context, topRow[i]),
                     ),
-                  ),
-                ),
-              );
-            }),
+                  );
+                }),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: List.generate(bottomRow.length, (i) {
+                  return Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                          right: i < bottomRow.length - 1 ? 6 : 0),
+                      child: _buildModeBtn(context, bottomRow[i]),
+                    ),
+                  );
+                }),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 6),
@@ -3463,6 +3489,8 @@ class NakladnoyListCard extends StatelessWidget {
           Icons.account_balance_rounded,
           AppTokens.transferPurple
         );
+      case 'kassa':
+        return ('Kassa', Icons.storefront_rounded, AppTokens.brandSky);
       default:
         return ('Naqd', Icons.payments_rounded, AppTokens.cashGreen);
     }

@@ -177,6 +177,7 @@ class StatusSummary {
   final double totalNakladnoySpent;
   final double totalCardSpent;
   final double totalTransferSpent;
+  final double totalKassaSpent;
   final double totalDebtNakladnoy;
   final double expectedCash;
   final double totalKassaDebtOutstanding;
@@ -209,6 +210,7 @@ class StatusSummary {
     required this.totalNakladnoySpent,
     required this.totalCardSpent,
     required this.totalTransferSpent,
+    this.totalKassaSpent = 0.0,
     required this.totalDebtNakladnoy,
     required this.expectedCash,
     required this.totalKassaDebtOutstanding,
@@ -235,6 +237,7 @@ class StatusSummary {
         totalNakladnoySpent: (j['total_nakladnoy_spent'] as num).toDouble(),
         totalCardSpent: (j['total_card_spent'] as num).toDouble(),
         totalTransferSpent: (j['total_transfer_spent'] as num).toDouble(),
+        totalKassaSpent: ((j['total_kassa_spent'] as num?) ?? 0).toDouble(),
         totalDebtNakladnoy: (j['total_debt_nakladnoy'] as num).toDouble(),
         expectedCash: (j['expected_cash'] as num).toDouble(),
         totalKassaDebtOutstanding:

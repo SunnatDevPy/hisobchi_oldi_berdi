@@ -681,6 +681,7 @@ def create_api_app() -> FastAPI:
             total_nakladnoy_spent=float(summary.total_nakladnoy_spent),
             total_card_spent=float(summary.total_card_spent),
             total_transfer_spent=float(summary.total_transfer_spent),
+            total_kassa_spent=float(getattr(summary, "total_kassa_spent", 0.0)),
             total_debt_nakladnoy=float(summary.total_debt_nakladnoy),
             expected_cash=float(summary.expected_cash),
             total_kassa_debt_outstanding=float(summary.total_kassa_debt_outstanding),
@@ -1998,6 +1999,7 @@ def create_api_app() -> FastAPI:
             total_nakladnoy_spent=float(summary.total_nakladnoy_spent),
             total_card_spent=float(summary.total_card_spent),
             total_transfer_spent=float(summary.total_transfer_spent),
+            total_kassa_spent=float(getattr(summary, "total_kassa_spent", 0.0)),
             total_debt_nakladnoy=float(summary.total_debt_nakladnoy),
             expected_cash=float(summary.expected_cash),
             total_kassa_debt_outstanding=float(summary.total_kassa_debt_outstanding),
@@ -2159,6 +2161,7 @@ def create_api_app() -> FastAPI:
                     "cash_total": 0.0,
                     "card_total": 0.0,
                     "transfer_total": 0.0,
+                    "kassa_total": 0.0,
                 },
             )
             amt = float(r["amount"])
@@ -2169,6 +2172,8 @@ def create_api_app() -> FastAPI:
                 entry["card_total"] += amt
             elif pm == "transfer":
                 entry["transfer_total"] += amt
+            elif pm == "kassa":
+                entry["kassa_total"] += amt
             else:
                 entry["cash_total"] += amt
 

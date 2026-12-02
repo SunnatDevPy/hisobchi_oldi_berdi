@@ -50,9 +50,14 @@ def _parse_legacy_original_amount(note: Optional[str]) -> Tuple[Optional[float],
 
 
 def _pm_label(pm: Optional[str]) -> str:
-    """Human-readable Uzbek label for payment_method (cash | card | transfer)."""
+    """Human-readable Uzbek label for payment_method (cash | card | transfer | kassa)."""
     val = (pm or "cash").strip().lower()
-    return {"cash": "Naqd", "card": "Karta", "transfer": "Perechesleniya"}.get(val, "Naqd")
+    return {
+        "cash": "Naqd",
+        "card": "Karta",
+        "transfer": "Perechesleniya",
+        "kassa": "Kassa (qarzga)",
+    }.get(val, "Naqd")
 
 
 def _telegram_group_link(chat_id: Optional[int], msg_id: Optional[int]) -> Optional[str]:
@@ -277,6 +282,7 @@ def build_session_excel(summary: SessionSummary) -> bytes:
     noncash_items = list(getattr(summary, "noncash_nakladnoys", []) or [])
     total_card = round(getattr(summary, "total_card_spent", 0.0) or 0.0)
     total_transfer = round(getattr(summary, "total_transfer_spent", 0.0) or 0.0)
+    total_kassa = round(getattr(summary, "total_kassa_spent", 0.0) or 0.0)
     stat_rows = [
         ("Umumiy kassa qarzi qoldig'i", round(summary.total_kassa_debt_outstanding)),
         ("Nakladnoylar soni", cnt),
@@ -289,10 +295,12 @@ def build_session_excel(summary: SessionSummary) -> bytes:
             stat_rows.append(("Karta orqali to'lovlar (naqdsiz)", total_card))
         if total_transfer > 0:
             stat_rows.append(("Perechesleniya / o'tkazma (naqdsiz)", total_transfer))
+        if total_kassa > 0:
+            stat_rows.append(("Kassa orqali to'lovlar (kassaga qarz)", total_kassa))
         stat_rows.append(
             (
-                "Jami barcha to'lovlar (Naqd+Karta+O'tkazma)",
-                round(summary.total_nakladnoy_spent) + total_card + total_transfer,
+                "Jami barcha to'lovlar (Naqd+Karta+O'tkazma+Kassa)",
+                round(summary.total_nakladnoy_spent) + total_card + total_transfer + total_kassa,
             )
         )
     if debt_items:
