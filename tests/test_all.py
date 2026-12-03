@@ -4536,3 +4536,99 @@ def test_nakladnoy_kassa_payment_preserves_balance_and_adds_kassa_debt(tmp_path,
         api_auth_mod.clear_auth_memory_state()
         clear_role_cache()
         get_settings.cache_clear()
+
+
+def test_group_photo_retry_auto_upgrade_and_kassa_period_stats(tmp_path, monkeypatch):
+    """send_photo retries transient SSL resets, re-send upgrades text-only message to photo, and period stats handles 'kassa'."""
+    from types import SimpleNamespace
+    import io
+    from PIL import Image
+    import api.deps as api_deps_mod
+    from database.crud import get_period_statistics
+    from database.models import NakladnoyPayment
+
+    buf = io.BytesIO()
+    Image.new("RGB", (120, 90), color=(20, 180, 90)).save(buf, format="JPEG")
+    sample_jpg = buf.getvalue()
+
+    async def scenario():
+        db_file = tmp_path / "photo_retry.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(api_deps_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_deps_mod, "APK_PHOTOS_DIR", tmp_path / "apk_photos")
+
+        class FlakyBot:
+            def __init__(self, fail_times: int = 1):
+                self.fail_times = fail_times
+                self.photo_attempts = 0
+                self.sent_photos = []
+                self.sent_texts = []
+                self.deleted = []
+
+            async def send_photo(self, chat_id, photo, caption="", parse_mode=None):
+                self.photo_attempts += 1
+                if self.photo_attempts <= self.fail_times:
+                    raise ConnectionResetError("Connection reset by peer")
+                msg_id = 2000 + len(self.sent_photos)
+                self.sent_photos.append((chat_id, msg_id, caption))
+                return SimpleNamespace(
+                    message_id=msg_id,
+                    photo=[SimpleNamespace(file_id=f"tg_file_{msg_id}")],
+                )
+
+            async def send_message(self, chat_id, text, parse_mode=None):
+                msg_id = 3000 + len(self.sent_texts)
+                self.sent_texts.append((chat_id, msg_id, text))
+                return SimpleNamespace(message_id=msg_id)
+
+            async def delete_message(self, chat_id, message_id):
+                self.deleted.append((chat_id, message_id))
+
+        try:
+            async with maker() as db:
+                await set_group_config(db, "nakladnoy", -100999, "Nakladnoy Guruh")
+                sess = await get_or_create_open_session(db, report_date="2026-12-03")
+                p1 = await create_pending_nakladnoy(db, "NEW TEAM MCHJ", 1_585_000, session_id=sess.id)
+                c1 = await confirm_nakladnoy(db, p1.id, payment_method="kassa")
+                p2 = await create_pending_nakladnoy(db, "RETRY TEST", 250_000, session_id=sess.id)
+                c2 = await confirm_nakladnoy(db, p2.id, payment_method="kassa")
+                # Simulate #359 exact state: text-only msg posted (no photo_file_id) while local JPEG exists on disk
+                c1.group_chat_id = -100999
+                c1.group_message_id = 1032
+                c1.photo_file_id = None
+                await db.commit()
+
+                # Period stats must NOT raise KeyError: 'kassa'
+                pstats = await get_period_statistics(db, "2026-12-03", "2026-12-03")
+                assert pstats["kassa_spent"] == 1_835_000.0
+                assert pstats["kassa_count"] == 2
+
+            api_deps_mod.save_local_photo(c1.id, sample_jpg)
+            api_deps_mod.save_local_photo(c2.id, sample_jpg)
+
+            # 1. Transient connection reset on attempt 1 retries and succeeds with photo on attempt 2!
+            bot_retry = FlakyBot(fail_times=1)
+            api_deps_mod.set_bot(bot_retry)
+            ok2, _ = await api_deps_mod.post_nakladnoy_to_telegram_group(c2.id, force=True)
+            assert ok2 is True
+            assert bot_retry.photo_attempts == 2
+            assert len(bot_retry.sent_photos) == 1
+            assert len(bot_retry.sent_texts) == 0
+
+            # 2. Text-only existing message (#359 scenario) auto-upgrades to photo on re-send and deletes old msg #1032!
+            bot_upg = FlakyBot(fail_times=0)
+            api_deps_mod.set_bot(bot_upg)
+            ok1, _ = await api_deps_mod.post_nakladnoy_to_telegram_group(c1.id, force=True)
+            assert ok1 is True
+            assert len(bot_upg.sent_photos) == 1
+            assert (-100999, 1032) in bot_upg.deleted
+            async with maker() as db:
+                refreshed = await db.get(NakladnoyPayment, c1.id)
+                assert refreshed.group_message_id == 2000
+                assert refreshed.photo_file_id == "tg_file_2000"
+        finally:
+            api_deps_mod.set_bot(None)
+            await eng.dispose()
+
+    asyncio.run(scenario())

@@ -156,27 +156,25 @@ async def _post_nakladnoy_to_telegram_group_locked(
     if bot is None:
         return False, "Telegram bot ulanmagan"
 
-    # If already posted to group and not replacing photo, update existing message caption/text
-    if payment.group_chat_id and payment.group_message_id:
-        if replace_photo:
-            try:
-                await bot.delete_message(
-                    chat_id=payment.group_chat_id,
-                    message_id=payment.group_message_id,
-                )
-            except Exception:
-                pass
-        else:
-            ok, msg = await _sync_nakladnoy_group_message(
-                bot, payment, tag="", session_seq=session_seq
-            )
-            return ok, msg
-
     if photo_bytes is None and has_local_photo(payment_id):
         try:
             photo_bytes = get_local_photo_path(payment_id).read_bytes()
         except Exception:
             photo_bytes = None
+
+    old_chat_id = payment.group_chat_id
+    old_msg_id = payment.group_message_id
+    has_existing_group_msg = bool(old_chat_id and old_msg_id)
+    needs_photo_upgrade = bool(
+        has_existing_group_msg and not payment.photo_file_id and photo_bytes
+    )
+
+    # If already posted to group with photo (or no photo available to upgrade), just sync caption/text
+    if has_existing_group_msg and not replace_photo and not needs_photo_upgrade:
+        ok, msg = await _sync_nakladnoy_group_message(
+            bot, payment, tag="", session_seq=session_seq
+        )
+        return ok, msg
 
     if photo_bytes:
         photo_bytes, _ = await asyncio.to_thread(
@@ -186,22 +184,44 @@ async def _post_nakladnoy_to_telegram_group_locked(
     caption = render_nakladnoy_group_caption(payment, tag="", session_seq=session_seq)
     try:
         tg_file_id: Optional[str] = None
+        sent = None
         if photo_bytes:
-            inp = BufferedInputFile(photo_bytes, filename=f"nakladnoy_{payment.id}.jpg")
-            try:
-                sent = await bot.send_photo(
-                    chat_id=grp.chat_id,
-                    photo=inp,
-                    caption=caption,
-                    parse_mode="HTML",
-                )
-                if sent.photo:
-                    tg_file_id = sent.photo[-1].file_id
-            except Exception as photo_exc:
+            last_photo_exc: Optional[Exception] = None
+            for attempt, backoff_sec in enumerate((0.8, 1.8, 0.0), start=1):
+                try:
+                    inp = BufferedInputFile(
+                        photo_bytes, filename=f"nakladnoy_{payment.id}.jpg"
+                    )
+                    sent = await bot.send_photo(
+                        chat_id=grp.chat_id,
+                        photo=inp,
+                        caption=caption,
+                        parse_mode="HTML",
+                    )
+                    if getattr(sent, "photo", None):
+                        tg_file_id = sent.photo[-1].file_id
+                    break
+                except Exception as photo_exc:
+                    last_photo_exc = photo_exc
+                    logger.warning(
+                        "send_photo attempt %d/3 failed for payment_id=%s: %s",
+                        attempt,
+                        payment.id,
+                        photo_exc,
+                    )
+                    if backoff_sec > 0:
+                        await asyncio.sleep(backoff_sec)
+
+            if sent is None:
+                if has_existing_group_msg and (replace_photo or needs_photo_upgrade):
+                    return (
+                        False,
+                        f"Rasmni guruhga yuborib bo'lmadi ({last_photo_exc}). Qayta urinib ko'ring.",
+                    )
                 logger.warning(
-                    "send_photo failed for payment_id=%s (%s), falling back to text message",
+                    "send_photo exhausted 3 attempts for payment_id=%s (%s), falling back to text message",
                     payment.id,
-                    photo_exc,
+                    last_photo_exc,
                 )
                 sent = await bot.send_message(
                     chat_id=grp.chat_id,
@@ -222,12 +242,19 @@ async def _post_nakladnoy_to_telegram_group_locked(
                 parse_mode="HTML",
             )
 
+        # Delete previous group message ONLY after replacement/photo-upgrade succeeds
+        if has_existing_group_msg and (replace_photo or needs_photo_upgrade):
+            try:
+                await bot.delete_message(chat_id=old_chat_id, message_id=old_msg_id)
+            except Exception:
+                pass
+
         async with async_session_maker() as db:
             row = await get_nakladnoy(db, payment.id)
             if row is not None:
                 row.group_chat_id = grp.chat_id
                 row.group_message_id = sent.message_id
-                if tg_file_id and (replace_photo or not row.photo_file_id):
+                if tg_file_id and (replace_photo or needs_photo_upgrade or not row.photo_file_id):
                     row.photo_file_id = tg_file_id
                 await db.commit()
         return True, f"Guruhga yuborildi ({grp.title or grp.chat_id})"

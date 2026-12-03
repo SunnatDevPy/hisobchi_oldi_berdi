@@ -763,6 +763,9 @@ async def confirm_nakladnoy(
     elif pm == "transfer":
         action = "confirm_transfer"
         tag = " [O'TKAZMA]"
+    elif pm == "kassa":
+        action = "confirm_kassa"
+        tag = " [KASSA]"
     else:
         action = "confirm"
         tag = ""
@@ -2752,8 +2755,8 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
 
     total_spent = sum(float(n.amount) for n, _ in nak_rows)
     count = len(nak_rows)
-    pm_totals = {"cash": 0.0, "card": 0.0, "transfer": 0.0}
-    pm_counts = {"cash": 0, "card": 0, "transfer": 0}
+    pm_totals = {"cash": 0.0, "card": 0.0, "transfer": 0.0, "kassa": 0.0}
+    pm_counts = {"cash": 0, "card": 0, "transfer": 0, "kassa": 0}
     by_day: Dict[str, float] = {}
     by_day_count: Dict[str, int] = {}
     by_day_cash_in: Dict[str, float] = {}
@@ -2761,8 +2764,8 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
 
     for pay, r_date in nak_rows:
         pm = normalize_payment_method(getattr(pay, "payment_method", "cash"))
-        pm_totals[pm] += float(pay.amount)
-        pm_counts[pm] += 1
+        pm_totals[pm] = pm_totals.get(pm, 0.0) + float(pay.amount)
+        pm_counts[pm] = pm_counts.get(pm, 0) + 1
         by_day[r_date] = by_day.get(r_date, 0.0) + float(pay.amount)
         by_day_count[r_date] = by_day_count.get(r_date, 0) + 1
         raw_name = " ".join(pay.supplier_name.strip().split())
@@ -2872,9 +2875,11 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
         "cash_spent": pm_totals["cash"],
         "card_spent": pm_totals["card"],
         "transfer_spent": pm_totals["transfer"],
+        "kassa_spent": pm_totals["kassa"],
         "cash_count": pm_counts["cash"],
         "card_count": pm_counts["card"],
         "transfer_count": pm_counts["transfer"],
+        "kassa_count": pm_counts["kassa"],
         "payment_count": count,
         "active_days": active_days,
         "avg_daily_spend": avg_daily,
