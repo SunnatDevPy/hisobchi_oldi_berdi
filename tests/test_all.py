@@ -4632,3 +4632,63 @@ def test_group_photo_retry_auto_upgrade_and_kassa_period_stats(tmp_path, monkeyp
             await eng.dispose()
 
     asyncio.run(scenario())
+
+
+def test_cleanup_old_local_photos_keeps_unbacked_and_recent(tmp_path, monkeypatch):
+    """Smart local photo cleanup deletes only old Telegram-backed (or deleted) photos, preserving local-only and recent ones."""
+    import os
+    import time
+    import api.deps as api_deps_mod
+    from database.models import NakladnoyPayment
+
+    async def scenario():
+        db_file = tmp_path / "photo_cleanup.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(api_deps_mod, "async_session_maker", maker)
+        photos_dir = tmp_path / "apk_photos"
+        photos_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(api_deps_mod, "APK_PHOTOS_DIR", photos_dir)
+
+        try:
+            async with maker() as db:
+                sess = await get_or_create_open_session(db, report_date="2026-10-01")
+                p_old_backed = await confirm_nakladnoy(
+                    db, (await create_pending_nakladnoy(db, "Old Backed", 100_000, session_id=sess.id)).id
+                )
+                p_old_unbacked = await confirm_nakladnoy(
+                    db, (await create_pending_nakladnoy(db, "Old Local Only", 200_000, session_id=sess.id)).id
+                )
+                p_recent_backed = await confirm_nakladnoy(
+                    db, (await create_pending_nakladnoy(db, "Recent Backed", 300_000, session_id=sess.id)).id
+                )
+                p_old_backed.photo_file_id = "tg_backed_1"
+                p_old_unbacked.photo_file_id = None
+                p_recent_backed.photo_file_id = "tg_backed_3"
+                await db.commit()
+                ids = (int(p_old_backed.id), int(p_old_unbacked.id), int(p_recent_backed.id))
+
+            f_old_backed = photos_dir / f"nak_{ids[0]}.jpg"
+            f_old_unbacked = photos_dir / f"nak_{ids[1]}.jpg"
+            f_recent_backed = photos_dir / f"nak_{ids[2]}.jpg"
+            for f in (f_old_backed, f_old_unbacked, f_recent_backed):
+                f.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 512)
+
+            old_ts = time.time() - (45 * 86400)
+            recent_ts = time.time() - (5 * 86400)
+            os.utime(f_old_backed, (old_ts, old_ts))
+            os.utime(f_old_unbacked, (old_ts, old_ts))
+            os.utime(f_recent_backed, (recent_ts, recent_ts))
+
+            stats = await api_deps_mod.cleanup_old_local_photos(max_age_days=30)
+            assert stats["deleted"] == 1
+            assert stats["kept_recent"] == 1
+            assert stats["kept_unbacked"] == 1
+            assert stats["freed_bytes"] > 0
+            assert not f_old_backed.exists()
+            assert f_old_unbacked.exists()
+            assert f_recent_backed.exists()
+        finally:
+            await eng.dispose()
+
+    asyncio.run(scenario())

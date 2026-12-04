@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -103,6 +104,98 @@ def save_local_photo(payment_id: int, photo_bytes: bytes) -> Path:
 def has_local_photo(payment_id: int) -> bool:
     """Check whether a local APK photo file exists on disk for payment_id."""
     return get_local_photo_path(payment_id).is_file()
+
+
+async def cleanup_old_local_photos(max_age_days: Optional[int] = None) -> dict:
+    """Delete local APK photos older than max_age_days ONLY if backed up on Telegram (photo_file_id) or deleted.
+
+    Never deletes local-only (unbacked) active nakladnoy photos; on-demand views re-fetch
+    Telegram-backed photos via GET /nakladnoy/{id}/photo seamlessly.
+    """
+    from sqlalchemy import select
+    from config import get_settings
+
+    days = int(
+        get_settings().PHOTO_RETENTION_DAYS if max_age_days is None else max_age_days
+    )
+    if days <= 0 or not APK_PHOTOS_DIR.is_dir():
+        return {"deleted": 0, "freed_bytes": 0, "kept_recent": 0, "kept_unbacked": 0}
+
+    cutoff_ts = time.time() - (days * 86400)
+    candidates: list[tuple[int, Path, int]] = []
+    kept_recent = 0
+
+    for fp in APK_PHOTOS_DIR.glob("nak_*.jpg"):
+        if not fp.is_file():
+            continue
+        stem = fp.stem
+        pid_str = stem[4:] if stem.startswith("nak_") else ""
+        if not pid_str.isdigit():
+            continue
+        try:
+            st = fp.stat()
+        except OSError:
+            continue
+        if st.st_mtime >= cutoff_ts:
+            kept_recent += 1
+            continue
+        candidates.append((int(pid_str), fp, int(st.st_size)))
+
+    if not candidates:
+        return {
+            "deleted": 0,
+            "freed_bytes": 0,
+            "kept_recent": kept_recent,
+            "kept_unbacked": 0,
+        }
+
+    pids = [pid for pid, _, _ in candidates]
+    async with async_session_maker() as db:
+        rows = (
+            await db.execute(
+                select(
+                    NakladnoyPayment.id,
+                    NakladnoyPayment.status,
+                    NakladnoyPayment.photo_file_id,
+                ).where(NakladnoyPayment.id.in_(pids))
+            )
+        ).all()
+    row_map = {int(r[0]): (str(r[1] or ""), str(r[2] or "").strip()) for r in rows}
+
+    deleted = 0
+    freed_bytes = 0
+    kept_unbacked = 0
+    for pid, fp, fsize in candidates:
+        info = row_map.get(pid)
+        can_delete = (
+            info is None
+            or info[0] == "deleted"
+            or bool(info[1])
+        )
+        if not can_delete:
+            kept_unbacked += 1
+            continue
+        try:
+            fp.unlink(missing_ok=True)
+            deleted += 1
+            freed_bytes += fsize
+        except OSError:
+            pass
+
+    if deleted > 0:
+        logger.info(
+            "Cleaned %d old local photos (%.2f MB freed, %d recent kept, %d local-only kept)",
+            deleted,
+            freed_bytes / (1024 * 1024),
+            kept_recent,
+            kept_unbacked,
+        )
+    return {
+        "deleted": deleted,
+        "freed_bytes": freed_bytes,
+        "kept_recent": kept_recent,
+        "kept_unbacked": kept_unbacked,
+    }
 
 
 async def is_apk_group_post_enabled() -> bool:

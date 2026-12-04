@@ -79,13 +79,34 @@ async def maybe_send_daily_auto_report(bot: Bot) -> bool:
     return sent_any
 
 
+async def maybe_cleanup_old_photos() -> dict | None:
+    """Run smart 30-day Telegram-backed photo cleanup once per day after 03:30 local time."""
+    today = today_iso()
+    now_hhmm = now_local().strftime("%H:%M")
+    if now_hhmm < "03:30":
+        return None
+    async with async_session_maker() as db:
+        last_run = await get_app_setting(db, "photo_cleanup_last_date", "")
+        if last_run == today:
+            return None
+        await set_app_setting(db, "photo_cleanup_last_date", today)
+
+    from api.deps import cleanup_old_local_photos
+
+    return await cleanup_old_local_photos()
+
+
 async def daily_report_scheduler(bot: Bot) -> None:
-    """Background loop checking every 45s whether the daily auto-report should fire."""
+    """Background loop checking every 45s for daily auto-report and nightly photo cleanup."""
     while True:
         try:
             await maybe_send_daily_auto_report(bot)
         except Exception:
             logger.exception("Auto daily report check failed")
+        try:
+            await maybe_cleanup_old_photos()
+        except Exception:
+            logger.exception("Nightly photo cleanup failed")
         await asyncio.sleep(45)
 
 

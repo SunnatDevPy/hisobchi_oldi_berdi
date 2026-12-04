@@ -32,11 +32,12 @@ class Settings(BaseSettings):
 
     YESPOS_BASE_URL: str = "https://marketplace.yestask.uz"
     YESPOS_API_KEY: str = ""
-    YESPOS_BRANCH_ID: str = "1"
+    YESPOS_BRANCH_ID: str = "2"
     YESPOS_1C_BASE_URL: str = ""
     YESPOS_1C_API_KEY: str = ""
 
     TIMEZONE: str = "Asia/Tashkent"
+    PHOTO_RETENTION_DAYS: int = 30
     BACKUP_PASSWORD: str = ""
     API_ENABLED: bool = True
     API_HOST: str = "0.0.0.0"

@@ -1,6 +1,6 @@
 # Hisobchi — Kassa, Nakladnoy va Hisobot Tizimi
 
-> **Joriy ilova versiyasi:** `v1.1.0`  
+> **Joriy ilova versiyasi:** `v1.2.0`  
 > **Platformalar:** Android (Play Market `.aab` va to'g'ridan-to'g'ri `.apk`), Telegram Web Mini App (Flutter Web), Telegram Bot (Python / `aiogram`), Ma'lumotlar bazasi (SQLite / PostgreSQL).
 
 **Hisobchi** — do'kon va savdo nuqtalari uchun kunlik naqd pul aylanmasi, ta'minotchi (postavshik) nakladnoylari, nasiya/qarz nazorati, kassa sverkasi, YesPOS mahsulotlar katalogi va prixod (ITOG) tahlili hamda Excel/PDF hisobotlarini yagona ekotizimda boshqaruvchi tizim.
@@ -12,8 +12,8 @@
 | Yo'nalish | Nimalarni bajaradi |
 | :--- | :--- |
 | **Kunlik Kassa va Smena** | Kechadan qoldiq, `Pul oldim`, `Pul oldimni qaytarish`, `Kassa qarzi (olish / qaytarish)`, `Xarajat` va smena yopish balansini avtomatik hisoblaydi. |
-| **Nakladnoy va To'lovlar** | Naqd, Karta, O'tkazma (perechesleniya) va Qarzga nakladnoylar, qisman to'lov, rasm biriktirish, guruhga yuborish va tahrirlash. |
-| **Kassa Sverkasi** | Kun davomida qo'ldagi naqd pulni o'zgartirmaydigan **oraliq (vaqtinchalik)** sverkalar (vaqt, sanalgan pul, farq), kun yopishdagi **asosiy** sverka tarixi hamda davr bo'yicha jami `plus` / `minus` farq va kassa oqimi tahlili. |
+| **Nakladnoy va To'lovlar** | Naqd, Karta, O'tkazma (perechesleniya), **Kassa** (qo'ldagi balansdan ayrilmasdan avtomatik kassa qarziga yoziladi) va Qarzga nakladnoylar, qisman to'lov, 3x retry bilan rasm biriktirish/guruhga yuborish, 30 kunlik aqlli lokal rasm tozalash va tahrirlash. |
+| **Kassa Sverkasi** | Kun davomida qo'ldagi naqd pulni o'zgartirmaydigan **oraliq (vaqtinchalik)** sverkalar, kun yopishdagi **asosiy** sverka tarixi (ichki scroll + pagination) hamda davr bo'yicha jami `plus` / `minus` farq va kassa oqimi tahlili. |
 | **Ta'minotchilar va Nasiya** | Postavshiklar reyestri, sinxron qidiruv (lotin/kirill o'xshash nomlar), birlashtirish (`Merge`), bir bosishda qaytarish (`Undo`), ajratish (`Split`), qarzlar nazorati, jonli sverka va PDF akt-sverka. |
 | **YesPOS Mahsulotlar Katalogi** | YesPOS tizimidan faqat o'qish (`GET`) rejimida mahsulotlar, kategoriyalar, narx va qoldiqlarni keshlab yuklaydi; nomi, artikul (`SKU`), barkod, MXIK (`classcode`), qadoq kodi va kategoriya bo'yicha lotin/kirill qidiruv hamda filtrlashni ta'minlaydi. |
 | **AI Hujjat va Ovoz** | Nakladnoy rasmidan postavshik, summa va qatorlar tekshiruvini avtomatik o'qish; ovozli buyruqlar orqali tez kirim/chiqim kiritish. |
@@ -44,7 +44,7 @@ Har bir smena (kun) uchun qo'lda qolishi kerak bo'lgan naqd pul quyidagi qoidala
   `Kechadan qoldiq + Pul oldim − Pul oldimdan qaytarilgan + Kassadan qarz − Kassaga qaytarilgan`
 - **Qo'lda qolishi kerak (Naqd):**  
   `Jami kirim − Naqd nakladnoylar − Boshqa xarajatlar`
-- **Karta, O'tkazma va Qarzga nakladnoylar** qo'ldagi naqd puldan ayrilmaydi — alohida hisobda yuritiladi.
+- **Karta, O'tkazma, Kassa va Qarzga nakladnoylar** qo'ldagi naqd puldan ayrilmaydi — **Kassa** orqali to'langan nakladnoylar avtomatik `Kassa qarzi` qoldig'iga qo'shiladi (`Kassaga qaytarish` qilinganda yopiladi).
 - **Pul oldimdan qaytarilgan** (`main_return`) — asl `Pul oldim` yozuvini o'chirmasdan qo'ldagi balansdan ayiradi, `Xarajat`ga aralashmaydi va `Kassa qarzi` qoldig'iga ta'sir qilmaydi.
 
 ---
@@ -166,10 +166,10 @@ Hisobot_bot_and_integratsiya_yespos/
 Mahalliy muhitda kod sifatini va avtomatik testlarni tekshirish:
 
 ```powershell
-# Backend testlari (44 ta test)
+# Backend testlari (49 ta test)
 python -m pytest -q
 
-# Mobil ilova statik tahlili va testlari (40 ta test)
+# Mobil ilova statik tahlili va testlari (42 ta test)
 cd mobile
 flutter analyze
 flutter test
