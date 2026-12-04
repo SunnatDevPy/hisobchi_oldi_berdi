@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     YESPOS_1C_API_KEY: str = ""
 
     TIMEZONE: str = "Asia/Tashkent"
-    PHOTO_RETENTION_DAYS: int = 30
+    PHOTO_RETENTION_DAYS: int = 180
     BACKUP_PASSWORD: str = ""
     API_ENABLED: bool = True
     API_HOST: str = "0.0.0.0"

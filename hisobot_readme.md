@@ -12,7 +12,7 @@
 | Yo'nalish | Nimalarni bajaradi |
 | :--- | :--- |
 | **Kunlik Kassa va Smena** | Kechadan qoldiq, `Pul oldim`, `Pul oldimni qaytarish`, `Kassa qarzi (olish / qaytarish)`, `Xarajat` va smena yopish balansini avtomatik hisoblaydi. |
-| **Nakladnoy va To'lovlar** | Naqd, Karta, O'tkazma (perechesleniya), **Kassa** (qo'ldagi balansdan ayrilmasdan avtomatik kassa qarziga yoziladi) va Qarzga nakladnoylar, qisman to'lov, 3x retry bilan rasm biriktirish/guruhga yuborish, 30 kunlik aqlli lokal rasm tozalash va tahrirlash. |
+| **Nakladnoy va To'lovlar** | Naqd, Karta, O'tkazma (perechesleniya), **Kassa** (qo'ldagi balansdan ayrilmasdan avtomatik kassa qarziga yoziladi) va Qarzga nakladnoylar, qisman to'lov, 3x retry bilan rasm biriktirish/guruhga yuborish, 180 kunlik (6 oylik) aqlli lokal rasm keshini tozalash va tahrirlash. |
 | **Kassa Sverkasi** | Kun davomida qo'ldagi naqd pulni o'zgartirmaydigan **oraliq (vaqtinchalik)** sverkalar, kun yopishdagi **asosiy** sverka tarixi (ichki scroll + pagination) hamda davr bo'yicha jami `plus` / `minus` farq va kassa oqimi tahlili. |
 | **Ta'minotchilar va Nasiya** | Postavshiklar reyestri, sinxron qidiruv (lotin/kirill o'xshash nomlar), birlashtirish (`Merge`), bir bosishda qaytarish (`Undo`), ajratish (`Split`), qarzlar nazorati, jonli sverka va PDF akt-sverka. |
 | **YesPOS Mahsulotlar Katalogi** | YesPOS tizimidan faqat o'qish (`GET`) rejimida mahsulotlar, kategoriyalar, narx va qoldiqlarni keshlab yuklaydi; nomi, artikul (`SKU`), barkod, MXIK (`classcode`), qadoq kodi va kategoriya bo'yicha lotin/kirill qidiruv hamda filtrlashni ta'minlaydi. |

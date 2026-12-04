@@ -80,7 +80,7 @@ async def maybe_send_daily_auto_report(bot: Bot) -> bool:
 
 
 async def maybe_cleanup_old_photos() -> dict | None:
-    """Run smart 30-day Telegram-backed photo cleanup once per day after 03:30 local time."""
+    """Run smart 180-day (6-month) Telegram-backed photo cache cleanup once per day after 03:30 local time."""
     today = today_iso()
     now_hhmm = now_local().strftime("%H:%M")
     if now_hhmm < "03:30":
