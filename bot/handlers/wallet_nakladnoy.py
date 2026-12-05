@@ -39,6 +39,7 @@ from bot.keyboards import (
 )
 from bot.states import WalletStates
 from database.crud import (
+    resolve_staff_name,
     SessionSummary,
     add_cash_transaction,
     close_cash_session,
@@ -291,7 +292,15 @@ def _nakladnoy_num_label(payment_id: int, session_seq: Optional[int] = None) -> 
 def render_nakladnoy_group_caption(
     payment: NakladnoyPayment, tag: str = "", session_seq: Optional[int] = None
 ) -> str:
-    """Build caption/message sent to the Nakladnoy Telegram group."""
+    """Build caption/message sent to the Nakladnoy Telegram group, signed with who sent it."""
+    name = (getattr(payment, "created_by_name", None) or "").strip()
+    creator = f"\n👤 Yubordi: <b>{html.escape(name)}</b>" if name else ""
+    return _render_nakladnoy_caption_body(payment, tag, session_seq) + creator
+
+
+def _render_nakladnoy_caption_body(
+    payment: NakladnoyPayment, tag: str = "", session_seq: Optional[int] = None
+) -> str:
     ts = format_local_dt(payment.created_at, "%d.%m.%Y %H:%M")
     num_lbl = _nakladnoy_num_label(payment.id, session_seq)
     if payment.status == "deleted":
@@ -938,6 +947,7 @@ async def cb_quick_amount_pick(cb: CallbackQuery, state: FSMContext) -> None:
         notes="",
         is_confident=True,
         actor_id=cb.from_user.id,
+        actor_name=cb.from_user.full_name,
     )
     await cb.answer("✅ Tanlandi!")
 
@@ -1050,6 +1060,7 @@ async def _process_ready_nakladnoy(
     photo_unique_id: Optional[str] = None,
     actor_id: Optional[int] = None,
     math_check: Optional[dict] = None,
+    actor_name: Optional[str] = None,
 ) -> None:
     """Normalize supplier, round amount, check duplicates, and auto-confirm or show card."""
     prev_state = await state.get_state()
@@ -1059,6 +1070,9 @@ async def _process_ready_nakladnoy(
         WalletStates.waiting_edit_nakladnoy_supplier.state,
     )
     uid = actor_id if actor_id is not None else (message.from_user.id if message.from_user else None)
+    tg_name = actor_name if actor_id is not None else (
+        message.from_user.full_name if message.from_user else None
+    )
     math_status = (math_check or {}).get("status", "skipped")
     suggested_calc: Optional[float] = None
 
@@ -1081,6 +1095,8 @@ async def _process_ready_nakladnoy(
             original_amount=orig_amt,
             note=notes,
             session_id=sess.id,
+            created_by=uid,
+            created_by_name=await resolve_staff_name(db, uid, tg_name),
         )
         dup = await find_duplicate_confirmed_nakladnoy(
             db, sess.id, canonical_sup, rounded_amt, exclude_id=payment.id
@@ -1173,6 +1189,12 @@ async def _process_nakladnoy_photo(
                 photo_unique_id=full_photo.file_unique_id,
                 note=cached.note,
                 session_id=sess.id,
+                created_by=message.from_user.id if message.from_user else None,
+                created_by_name=await resolve_staff_name(
+                    db,
+                    message.from_user.id if message.from_user else None,
+                    message.from_user.full_name if message.from_user else None,
+                ),
             )
             await state.clear()
             await _send_pending_nakladnoy_card(message, dup_pending, duplicate_warning=cached)
@@ -1234,6 +1256,12 @@ async def _process_nakladnoy_photo(
             photo_unique_id=full_photo.file_unique_id,
             note=notes,
             session_id=sess.id,
+            created_by=message.from_user.id if message.from_user else None,
+            created_by_name=await resolve_staff_name(
+                db,
+                message.from_user.id if message.from_user else None,
+                message.from_user.full_name if message.from_user else None,
+            ),
         )
 
     await state.set_state(WalletStates.waiting_nakladnoy_clarify)

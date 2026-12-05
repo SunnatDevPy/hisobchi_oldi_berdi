@@ -44,6 +44,7 @@ from api.deps import (
     post_nakladnoy_to_telegram_group,
     save_local_photo,
     sync_existing_group_message,
+    telegram_display_name,
 )
 from api.schemas import (
     BotPrefsUpdateRequest,
@@ -86,6 +87,7 @@ from bot.auth import (
 from bot.keyboards import build_add_to_group_url
 from config import BASE_DIR, get_settings
 from database.crud import (
+    resolve_staff_name,
     add_cash_transaction,
     add_or_update_supplier,
     add_supplier_debt,
@@ -247,6 +249,7 @@ def _serialize_nakladnoy(
         report_date=report_date,
         session_status=session_status,
         origin_date=origin_date,
+        created_by_name=getattr(n, "created_by_name", None),
     )
 
 
@@ -1400,12 +1403,17 @@ def create_api_app() -> FastAPI:
                                     "group_message": "Takroriy yuborish bloklandi",
                                 }
 
+                    staff_name = await resolve_staff_name(
+                        db, user.user_id, await telegram_display_name(user.user_id)
+                    )
                     pending = await create_pending_nakladnoy(
                         db,
                         supplier_name=canonical,
                         amount=eff_amt,
                         note=clean_note or None,
                         original_amount=eff_orig,
+                        created_by=user.user_id,
+                        created_by_name=f"{staff_name} (ilova)" if staff_name else "Ilova",
                     )
                     confirmed = await confirm_nakladnoy(
                         db,

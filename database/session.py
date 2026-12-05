@@ -104,6 +104,12 @@ def upgrade_existing_schema(sync_conn: Connection) -> None:
             sync_conn.execute(
                 text("ALTER TABLE nakladnoy_payments ADD COLUMN payment_method VARCHAR(16) NOT NULL DEFAULT 'cash'")
             )
+        if "created_by" not in cols:
+            sync_conn.execute(text("ALTER TABLE nakladnoy_payments ADD COLUMN created_by BIGINT"))
+        if "created_by_name" not in cols:
+            sync_conn.execute(
+                text("ALTER TABLE nakladnoy_payments ADD COLUMN created_by_name VARCHAR(128)")
+            )
         indexes = {ix["name"] for ix in inspector.get_indexes("nakladnoy_payments")}
         if "ix_nakladnoy_payments_photo_unique_id" not in indexes:
             sync_conn.execute(

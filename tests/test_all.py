@@ -4788,3 +4788,31 @@ def test_payment_breakdown_splits_old_debts_by_origin_day(tmp_path: Path) -> Non
         assert "[20.11 kecha qarzi]" in text
 
     asyncio.run(_run_with_db(tmp_path, scenario))
+
+
+def test_group_caption_shows_which_staff_member_sent_nakladnoy(tmp_path: Path) -> None:
+    """Group nakladnoy posts are signed with the sender: role label first, Telegram name as fallback."""
+    from bot.handlers.wallet_nakladnoy import render_nakladnoy_group_caption
+    from database.crud import resolve_staff_name, set_user_role
+
+    async def scenario(db: AsyncSession) -> None:
+        await set_user_role(db, 701, "kassir", label="Olimjon kassir")
+        assert await resolve_staff_name(db, 701, "Olimjon Mansurov") == "Olimjon kassir"
+        assert await resolve_staff_name(db, 702, "Sunnatilla") == "Sunnatilla"
+        assert await resolve_staff_name(db, 703, None) == "ID 703"
+
+        p = await create_pending_nakladnoy(
+            db, "NAFIS", 1_500_000, created_by=701,
+            created_by_name=await resolve_staff_name(db, 701, "Olimjon Mansurov"),
+        )
+        await confirm_nakladnoy(db, p.id)
+        assert p.created_by == 701
+        assert "👤 Yubordi: <b>Olimjon kassir</b>" in render_nakladnoy_group_caption(p)
+
+        await confirm_nakladnoy(db, p.id, is_debt=True)
+        assert "Yubordi: <b>Olimjon kassir</b>" in render_nakladnoy_group_caption(p)
+
+        old = await create_pending_nakladnoy(db, "OMBOR", 300_000)
+        assert "Yubordi" not in render_nakladnoy_group_caption(old)
+
+    asyncio.run(_run_with_db(tmp_path, scenario))

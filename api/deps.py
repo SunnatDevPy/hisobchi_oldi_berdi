@@ -87,6 +87,33 @@ def get_bot() -> Optional[Bot]:
     return _ACTIVE_BOT
 
 
+_TG_NAME_CACHE: dict[int, str] = {}
+
+
+async def telegram_display_name(user_id: Optional[int]) -> Optional[str]:
+    """Best-effort Telegram full name for a user id (cached; None without a live bot)."""
+    if not user_id:
+        return None
+    if int(user_id) in _TG_NAME_CACHE:
+        return _TG_NAME_CACHE[int(user_id)]
+    bot = get_bot()
+    if bot is None:
+        return None
+    try:
+        chat = await asyncio.wait_for(bot.get_chat(int(user_id)), timeout=4)
+        name = str(
+            getattr(chat, "full_name", None)
+            or getattr(chat, "first_name", None)
+            or getattr(chat, "username", None)
+            or ""
+        ).strip()
+    except Exception:
+        return None
+    if name:
+        _TG_NAME_CACHE[int(user_id)] = name
+    return name or None
+
+
 def get_local_photo_path(payment_id: int) -> Path:
     """Return deterministic local path for an APK-uploaded nakladnoy photo."""
     APK_PHOTOS_DIR.mkdir(parents=True, exist_ok=True)

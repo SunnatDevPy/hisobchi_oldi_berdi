@@ -83,6 +83,7 @@ class NakladnoyOut(BaseModel):
     report_date: Optional[str] = None
     session_status: str = "open"
     origin_date: Optional[str] = None
+    created_by_name: Optional[str] = None
 
 
 class NakladnoyUpdateRequest(BaseModel):

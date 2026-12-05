@@ -765,6 +765,8 @@ async def create_pending_nakladnoy(
     session_id: Optional[int] = None,
     photo_unique_id: Optional[str] = None,
     original_amount: Optional[float] = None,
+    created_by: Optional[int] = None,
+    created_by_name: Optional[str] = None,
 ) -> NakladnoyPayment:
     """Create a pending nakladnoy awaiting user confirmation."""
     if session_id is None:
@@ -779,11 +781,27 @@ async def create_pending_nakladnoy(
         photo_unique_id=photo_unique_id,
         note=note,
         status="pending",
+        created_by=int(created_by) if created_by else None,
+        created_by_name=(created_by_name or "").strip()[:128] or None,
     )
     db.add(payment)
     await db.commit()
     await db.refresh(payment)
     return payment
+
+
+async def resolve_staff_name(
+    db: AsyncSession, user_id: Optional[int], telegram_name: Optional[str] = None
+) -> Optional[str]:
+    """Name to show for a staff member: admin-given role label, else Telegram name, else ID."""
+    if not user_id:
+        return (telegram_name or "").strip() or None
+    role = await db.get(UserRole, int(user_id))
+    label = (role.label or "").strip() if role is not None else ""
+    if label:
+        return label[:128]
+    name = (telegram_name or "").strip()
+    return name[:128] if name else f"ID {user_id}"
 
 
 async def get_nakladnoy(db: AsyncSession, payment_id: int) -> Optional[NakladnoyPayment]:
