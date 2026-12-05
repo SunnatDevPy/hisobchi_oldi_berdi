@@ -101,7 +101,8 @@ Har bir nakladnoy 4 xil holatdan birida tasdiqlanadi va istalgan vaqtda biridan 
 hisobchi_oldi_berdi/
 ├── main.py                         # Kirish nuqtasi: Aiogram 3 Bot + FastAPI REST xizmati
 ├── config.py                       # Pydantic Settings (.env konfiguratsiyasi)
-├── requirements.txt                # Python kutubxonalari
+├── requirements.txt                # Python kutubxonalari (server)
+├── requirements-dev.txt            # + pytest (faqat lokal testlar uchun)
 ├── Dockerfile                      # Konteyner obrazi
 ├── build_apk.ps1                   # 1 ta buyruq bilan APK yig'ish skripti
 ├── api/                            # Mobil APK uchun FastAPI REST API
@@ -142,7 +143,7 @@ hisobchi_oldi_berdi/
 │       ├── version.dart            # Avto-yangilanuvchi ilova versiyasi
 │       └── api_client.dart         # REST API mijoz
 └── tests/
-    └── test_all.py                 # 27 ta avtomatik Pytest testlari
+    └── test_all.py                 # 54 ta avtomatik Pytest testlari
 ```
 
 ---
@@ -161,6 +162,7 @@ Batafsil qo'llanma: [mobile/README.md](mobile/README.md)
 ## 🧪 Avtomatik Testlar
 
 ```bash
+pip install -r requirements-dev.txt
 python -m pytest tests/test_all.py -v
 ```
-Barcha **27 ta test** (`tests/test_all.py`) — YesPOS CSV/matn parsing, 4 xil to'lov turi (`cash` / `card` / `transfer` / `debt`), kunlik `#ID / seq` raqamlash, tez summa va postavshik tahrirlash, RAM FSM kesh, Excel eksport hamda Mobile REST API ishlashini to'liq tekshiradi.
+Barcha **54 ta test** (`tests/test_all.py`) — YesPOS CSV/matn parsing, 4 xil to'lov turi (`cash` / `card` / `transfer` / `debt`), kunlik `#ID / seq` raqamlash, tez summa va postavshik tahrirlash, RAM FSM kesh, Excel eksport hamda Mobile REST API ishlashini to'liq tekshiradi.

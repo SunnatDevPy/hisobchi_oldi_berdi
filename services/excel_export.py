@@ -237,6 +237,46 @@ def _extract_orig_and_note(item: Any) -> Tuple[Any, str]:
     return "", cleaned_note
 
 
+def _who(item: Any, attr: str = "created_by_name") -> str:
+    return (getattr(item, attr, None) or "").strip()
+
+
+def _payer(item: Any) -> str:
+    return "" if getattr(item, "is_debt", False) else _who(item, "paid_by_name")
+
+
+def _day_label(iso: str) -> str:
+    return f"{iso[8:10]}.{iso[5:7]}.{iso[:4]}" if len(iso) >= 10 else iso
+
+
+def _breakdown_rows(bd: Optional[dict]) -> list:
+    """'Pul qayerga ketdi' key/value rows: today's nakladnoys vs. each older day's debts."""
+    if not bd:
+        return []
+    today = bd.get("today_cash") or {}
+    old = bd.get("old_debts") or {}
+    new = bd.get("new_debts") or {}
+    rows = [
+        (f"Bugungi nakladnoylar, naqd ({today.get('count', 0)} ta)", round(today.get("total", 0) or 0)),
+        (f"Eski qarzlar to'landi, naqd ({old.get('count', 0)} ta)", round(old.get("cash_total", 0) or 0)),
+    ]
+    for g in old.get("groups") or []:
+        rows.append(
+            (
+                f"   {_day_label(g.get('date', ''))} kungi qarzlar ({g.get('count', 0)} ta)",
+                round(g.get("total", 0) or 0),
+            )
+        )
+    if old.get("noncash_total"):
+        rows.append(("Eski qarzlar, naqdsiz (karta/o'tkazma)", round(old["noncash_total"])))
+    if bd.get("expense"):
+        rows.append(("Boshqa xarajatlar", round(bd["expense"])))
+    rows.append(("Jami naqd berilgan", round(bd.get("cash_out_total", 0) or 0)))
+    if new.get("count"):
+        rows.append((f"Bugun qarzga olindi ({new.get('count', 0)} ta)", round(new.get("total", 0) or 0)))
+    return rows
+
+
 def build_session_excel(summary: SessionSummary) -> bytes:
     """Export a DailyCashSession into a 3-sheet workbook (Xulosa, Nakladnoylar, Kirim va Qarzlar)."""
     wb = Workbook()
@@ -328,28 +368,63 @@ def build_session_excel(summary: SessionSummary) -> bytes:
         stat_rows,
         highlight_label="Umumiy kassa qarzi qoldig'i",
     )
-    ws_sum.column_dimensions["A"].width = 34
+    bd_rows = _breakdown_rows(getattr(summary, "payment_breakdown", None))
+    if bd_rows:
+        next_r = _kv_block(
+            ws_sum,
+            next_r + 1,
+            "Pul qayerga ketdi",
+            bd_rows,
+            highlight_label="Jami naqd berilgan",
+        )
+    ws_sum.column_dimensions["A"].width = 40
     ws_sum.column_dimensions["B"].width = 22
     ws_sum.sheet_view.showGridLines = False
 
     # Sheet 2: Nakladnoylar
     ws = wb.create_sheet("Nakladnoylar")
-    ncols = 8
+    ncols = 11
+    origin_map = getattr(summary, "payment_origin", None) or {}
     _title(ws, f"NAKLADNOYLAR — {summary.session.report_date}", ncols)
     _header(
         ws,
         3,
-        ["#", "Postavshik", "Summa", "Asl summa", "Guruhga yuborilgan", "Rasm", "Izoh", "Vaqt"],
+        [
+            "#",
+            "Postavshik",
+            "Summa",
+            "Asl summa",
+            "Guruhga yuborilgan",
+            "Rasm",
+            "Izoh",
+            "Vaqt",
+            "Qaysi kun uchun",
+            "Yubordi",
+            "Qarzni to'ladi",
+        ],
     )
     for i, item in enumerate(items, start=1):
         r = 3 + i
         zebra = i % 2 == 0
         orig_val, cleaned_note = _extract_orig_and_note(item)
         in_group_lbl = "Ha" if getattr(item, "group_message_id", None) else "Yo'q"
+        origin = origin_map.get(item.id)
         _body_row(
             ws,
             r,
-            [i, item.supplier_name, round(item.amount), orig_val, in_group_lbl, "", cleaned_note, _ts(item.created_at)],
+            [
+                i,
+                item.supplier_name,
+                round(item.amount),
+                orig_val,
+                in_group_lbl,
+                "",
+                cleaned_note,
+                _ts(item.created_at),
+                f"{_day_label(origin)} qarzi" if origin else "Bugungi",
+                _who(item),
+                _payer(item),
+            ],
             money_cols=(3, 4),
             zebra=zebra,
         )
@@ -370,8 +445,8 @@ def build_session_excel(summary: SessionSummary) -> bytes:
 
     # Sheet 3: Kirim va Qarzlar
     ws2 = wb.create_sheet("Kirim va Qarzlar")
-    _title(ws2, f"KIRIM VA QARZLAR — {summary.session.report_date}", 5)
-    _header(ws2, 3, ["#", "Turi", "Summa", "Izoh", "Vaqt"])
+    _title(ws2, f"KIRIM VA QARZLAR — {summary.session.report_date}", 6)
+    _header(ws2, 3, ["#", "Turi", "Summa", "Izoh", "Vaqt", "Kiritdi"])
     type_labels = {
         "main": "Pul oldim",
         "main_return": "Pul oldim qaytarish",
@@ -384,21 +459,21 @@ def build_session_excel(summary: SessionSummary) -> bytes:
         _body_row(
             ws2,
             3 + i,
-            [i, type_labels.get(tx.source_type, tx.source_type), round(tx.amount), tx.note, _ts(tx.created_at)],
+            [i, type_labels.get(tx.source_type, tx.source_type), round(tx.amount), tx.note, _ts(tx.created_at), _who(tx)],
             money_cols=(3,),
             zebra=i % 2 == 0,
         )
     if txs:
-        _total_row(ws2, 4 + len(txs), "JAMI", 2, {3: f"=SUM(C4:C{3 + len(txs)})"}, 5)
+        _total_row(ws2, 4 + len(txs), "JAMI", 2, {3: f"=SUM(C4:C{3 + len(txs)})"}, 6)
     _autowidth(ws2, skip_rows=2)
     ws2.column_dimensions["A"].width = 7
-    _finish(ws2, "A4", 5, 3, 3 + len(txs))
+    _finish(ws2, "A4", 6, 3, 3 + len(txs))
 
     # Optional Sheet 4: Unpaid credit nakladnoys (Qarzga)
     if debt_items:
         ws_d = wb.create_sheet("Qarzga (To'lanmagan)")
-        _title(ws_d, f"QARZGA OLINGAN NAKLADNOYLAR — {summary.session.report_date}", 7)
-        _header(ws_d, 3, ["#", "Postavshik", "Summa", "Asl summa", "Guruhga yuborilgan", "Rasm", "Vaqt"])
+        _title(ws_d, f"QARZGA OLINGAN NAKLADNOYLAR — {summary.session.report_date}", 8)
+        _header(ws_d, 3, ["#", "Postavshik", "Summa", "Asl summa", "Guruhga yuborilgan", "Rasm", "Vaqt", "Yubordi"])
         for i, item in enumerate(debt_items, start=1):
             r = 3 + i
             zebra = i % 2 == 0
@@ -407,16 +482,16 @@ def build_session_excel(summary: SessionSummary) -> bytes:
             _body_row(
                 ws_d,
                 r,
-                [i, item.supplier_name, round(item.amount), orig_val, in_grp, "", _ts(item.created_at)],
+                [i, item.supplier_name, round(item.amount), orig_val, in_grp, "", _ts(item.created_at), _who(item)],
                 money_cols=(3, 4),
                 zebra=zebra,
             )
             _write_photo_cell(ws_d, r, 6, item, zebra)
         last_d = 3 + len(debt_items)
-        _total_row(ws_d, last_d + 1, "JAMI QARZ", 2, {3: f"=SUM(C4:C{last_d})"}, 7)
+        _total_row(ws_d, last_d + 1, "JAMI QARZ", 2, {3: f"=SUM(C4:C{last_d})"}, 8)
         _autowidth(ws_d, skip_rows=2)
         ws_d.column_dimensions["A"].width = 7
-        _finish(ws_d, "A4", 7, 3, last_d, landscape=True)
+        _finish(ws_d, "A4", 8, 3, last_d, landscape=True)
 
     # Optional Sheet 5: Non-cash nakladnoys (Karta / Perechesleniya)
     if noncash_items:
@@ -596,11 +671,23 @@ def build_range_excel(date_from: str, date_to: str, data: dict) -> bytes:
 
     # Sheet 2: Nakladnoylar
     ws_nak = wb.create_sheet("Nakladnoylar")
-    _title(ws_nak, f"NAKLADNOYLAR ({date_from} — {date_to})", 9)
+    _title(ws_nak, f"NAKLADNOYLAR ({date_from} — {date_to})", 11)
     _header(
         ws_nak,
         3,
-        ["#", "Sana", "Vaqt", "Postavshik", "Summa", "Asl summa", "Guruhga yuborilgan", "Rasm", "Izoh"],
+        [
+            "#",
+            "Sana",
+            "Vaqt",
+            "Postavshik",
+            "Summa",
+            "Asl summa",
+            "Guruhga yuborilgan",
+            "Rasm",
+            "Izoh",
+            "Yubordi",
+            "Qarzni to'ladi",
+        ],
     )
     for i, (pay, r_date) in enumerate(nak_rows, start=1):
         row_i = 3 + i
@@ -611,22 +698,34 @@ def build_range_excel(date_from: str, date_to: str, data: dict) -> bytes:
         _body_row(
             ws_nak,
             row_i,
-            [i, r_date, tm, pay.supplier_name, round(pay.amount), orig_val, in_grp, "", cleaned_note],
+            [
+                i,
+                r_date,
+                tm,
+                pay.supplier_name,
+                round(pay.amount),
+                orig_val,
+                in_grp,
+                "",
+                cleaned_note,
+                _who(pay),
+                _payer(pay),
+            ],
             money_cols=(5, 6),
             zebra=zebra,
         )
         _write_photo_cell(ws_nak, row_i, 8, pay, zebra)
     last_n = 3 + len(nak_rows)
     if nak_rows:
-        _total_row(ws_nak, last_n + 1, "JAMI", 4, {5: f"=SUM(E4:E{last_n})"}, 9)
+        _total_row(ws_nak, last_n + 1, "JAMI", 4, {5: f"=SUM(E4:E{last_n})"}, 11)
     _autowidth(ws_nak, skip_rows=2)
     ws_nak.column_dimensions["A"].width = 7
-    _finish(ws_nak, "A4", 9, 3, last_n, landscape=True)
+    _finish(ws_nak, "A4", 11, 3, last_n, landscape=True)
 
     # Sheet 3: Kirim va Qarzlar
     ws_c = wb.create_sheet("Kirim va Qarzlar")
-    _title(ws_c, f"KIRIM VA QARZLAR ({date_from} — {date_to})", 6)
-    _header(ws_c, 3, ["#", "Sana", "Turi", "Summa", "Izoh", "Vaqt"])
+    _title(ws_c, f"KIRIM VA QARZLAR ({date_from} — {date_to})", 7)
+    _header(ws_c, 3, ["#", "Sana", "Turi", "Summa", "Izoh", "Vaqt", "Kiritdi"])
     type_labels = {
         "main": "Pul oldim",
         "main_return": "Pul oldim qaytarish",
@@ -638,16 +737,24 @@ def build_range_excel(date_from: str, date_to: str, data: dict) -> bytes:
         _body_row(
             ws_c,
             3 + i,
-            [i, r_date, type_labels.get(tx.source_type, tx.source_type), round(tx.amount), tx.note, _ts(tx.created_at)],
+            [
+                i,
+                r_date,
+                type_labels.get(tx.source_type, tx.source_type),
+                round(tx.amount),
+                tx.note,
+                _ts(tx.created_at),
+                _who(tx),
+            ],
             money_cols=(4,),
             zebra=i % 2 == 0,
         )
     last_c = 3 + len(cash_rows)
     if cash_rows:
-        _total_row(ws_c, last_c + 1, "JAMI", 3, {4: f"=SUM(D4:D{last_c})"}, 6)
+        _total_row(ws_c, last_c + 1, "JAMI", 3, {4: f"=SUM(D4:D{last_c})"}, 7)
     _autowidth(ws_c, skip_rows=2)
     ws_c.column_dimensions["A"].width = 7
-    _finish(ws_c, "A4", 6, 3, last_c)
+    _finish(ws_c, "A4", 7, 3, last_c)
 
     # Sheet 4: Postavshiklar
     ws_s = wb.create_sheet("Postavshiklar")

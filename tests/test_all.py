@@ -4881,3 +4881,47 @@ def test_staff_report_tracks_payers_and_cash_operators(tmp_path: Path) -> None:
         assert p2.paid_by is None and p2.paid_by_name is None
 
     asyncio.run(_run_with_db(tmp_path, scenario))
+
+
+def test_session_excel_has_origin_day_and_staff_columns(tmp_path: Path) -> None:
+    """Shift Excel: which day an old debt came from, who sent / paid it, who entered cash ops."""
+    import io
+
+    from openpyxl import load_workbook
+
+    from database.crud import mark_nakladnoy_as_paid
+    from services.excel_export import build_session_excel
+
+    async def scenario(db: AsyncSession) -> None:
+        s1 = await get_or_create_open_session(db, report_date="2026-11-20")
+        old = await create_pending_nakladnoy(
+            db, "NAFIS", 1_000_000, session_id=s1.id, created_by=901, created_by_name="Olimjon"
+        )
+        await confirm_nakladnoy(db, old.id, is_debt=True)
+        await close_cash_session(db, s1.id, actual_counted_cash=0)
+
+        s2 = await get_or_create_open_session(db, report_date="2026-11-21")
+        await add_cash_transaction(
+            db, 2_000_000, source_type="main", session_id=s2.id, created_by=902, created_by_name="Sardor"
+        )
+        new = await create_pending_nakladnoy(
+            db, "OMBOR", 300_000, session_id=s2.id, created_by=902, created_by_name="Sardor"
+        )
+        await confirm_nakladnoy(db, new.id)
+        await mark_nakladnoy_as_paid(db, old.id, user_id=902)
+
+        wb = load_workbook(io.BytesIO(build_session_excel(await compute_session_summary(db, s2.id))))
+        nak = wb["Nakladnoylar"]
+        hdr = [c.value for c in nak[3]]
+        assert hdr[-3:] == ["Qaysi kun uchun", "Yubordi", "Qarzni to'ladi"]
+        rows = {r[1]: r for r in nak.iter_rows(min_row=4, values_only=True) if r[0]}
+        assert rows["NAFIS"][-3:] == ("20.11.2026 qarzi", "Olimjon", "Sardor")
+        assert rows["OMBOR"][-3:] == ("Bugungi", "Sardor", None)
+        cash = wb["Kirim va Qarzlar"]
+        assert cash.cell(row=3, column=6).value == "Kiritdi"
+        assert cash.cell(row=4, column=6).value == "Sardor"
+        labels = [c.value for c in wb["Xulosa"]["A"] if c.value]
+        assert "Pul qayerga ketdi" in labels
+        assert any(str(v).strip().startswith("20.11.2026 kungi qarzlar (1 ta)") for v in labels)
+
+    asyncio.run(_run_with_db(tmp_path, scenario))

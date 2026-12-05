@@ -8463,6 +8463,24 @@ class _NakladnoyDetailSheetState extends State<NakladnoyDetailSheet> {
                 ],
               ),
               const SizedBox(height: 10),
+              if (!_isReadOnly &&
+                  (_cur.createdByName != null ||
+                      (_cur.paidByName != null && !_cur.isDebt))) ...[
+                Text(
+                  [
+                    if (_cur.createdByName != null)
+                      '👤 Yubordi: ${_cur.createdByName}',
+                    if (_cur.paidByName != null && !_cur.isDebt)
+                      "💵 Qarzni to'ladi: ${_cur.paidByName}",
+                  ].join('   •   '),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: textSecondaryOf(context),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
 
               if (_isReadOnly) ...[
                 if (_cur.hasPhoto) ...[
