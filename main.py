@@ -55,6 +55,57 @@ class IPv4AiohttpSession(AiohttpSession):
         return await super().make_request(bot, method, timeout=timeout)
 
 
+WEBHOOK_PATH = "/tg/webhook"
+
+
+async def _set_webhook_with_retry(bot: Bot, url: str, allowed_updates: list[str]) -> None:
+    """Register the webhook; the outgoing call itself can hit the flaky network, so retry."""
+    from api.deps import telegram_webhook_secret
+
+    delay = 2.0
+    for attempt in range(1, 8):
+        try:
+            await bot.set_webhook(
+                url,
+                secret_token=telegram_webhook_secret(),
+                allowed_updates=allowed_updates,
+                drop_pending_updates=False,
+                max_connections=20,
+            )
+            return
+        except TelegramUnauthorizedError:
+            raise
+        except Exception as exc:
+            if attempt == 7:
+                raise
+            logger.warning("set_webhook failed (%s), retry %d in %.0fs", exc, attempt, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+
+
+async def _webhook_watchdog(bot: Bot, url: str, allowed_updates: list[str]) -> None:
+    """Every 5 min: re-register the webhook if it was removed/changed and log delivery errors."""
+    last_logged_error = 0
+    while True:
+        await asyncio.sleep(300)
+        try:
+            info = await bot.get_webhook_info()
+            if info.url != url:
+                logger.warning("Webhook URL is %r, re-registering %s", info.url, url)
+                await _set_webhook_with_retry(bot, url, allowed_updates)
+                continue
+            err_ts = int(info.last_error_date.timestamp()) if info.last_error_date else 0
+            if err_ts and err_ts != last_logged_error:
+                last_logged_error = err_ts
+                logger.warning(
+                    "Telegram webhook delivery error: %s (pending updates: %s)",
+                    info.last_error_message,
+                    info.pending_update_count,
+                )
+        except Exception as exc:
+            logger.warning("Webhook watchdog check failed: %s", exc)
+
+
 async def _register_bot_commands(bot: Bot) -> None:
     """Register quick "/" commands in Telegram's private chat menu (T8)."""
     commands = [
@@ -135,7 +186,7 @@ async def run_bot() -> None:
     dp.callback_query.outer_middleware(staff_mw)
     dp.include_router(get_main_router())
 
-    from api.deps import set_bot
+    from api.deps import set_bot, set_dispatcher
 
     set_bot(bot)
     await _register_bot_commands(bot)
@@ -147,14 +198,24 @@ async def run_bot() -> None:
     if settings.API_ENABLED:
         bg_tasks.append(asyncio.create_task(_run_api_server(settings.API_HOST, settings.API_PORT)))
 
-    logger.info("Starting Hisobot Bot polling...")
+    use_webhook = settings.TELEGRAM_MODE.strip().lower() == "webhook" and settings.API_ENABLED
     try:
-        await bot.delete_webhook(drop_pending_updates=True)
-        await dp.start_polling(
-            bot,
-            polling_timeout=20,
-            allowed_updates=dp.resolve_used_update_types(),
-        )
+        if use_webhook:
+            url = settings.API_PUBLIC_URL.rstrip("/") + WEBHOOK_PATH
+            allowed = dp.resolve_used_update_types()
+            set_dispatcher(dp)
+            await _set_webhook_with_retry(bot, url, allowed)
+            logger.info("Webhook mode: Telegram pushes updates to %s", url)
+            bg_tasks.append(asyncio.create_task(_webhook_watchdog(bot, url, allowed)))
+            await asyncio.gather(*bg_tasks)
+        else:
+            logger.info("Starting Hisobot Bot polling...")
+            await bot.delete_webhook(drop_pending_updates=True)
+            await dp.start_polling(
+                bot,
+                polling_timeout=20,
+                allowed_updates=dp.resolve_used_update_types(),
+            )
     except TelegramUnauthorizedError:
         logger.error(
             "BOT_TOKEN yaroqsiz yoki @BotFather da bekor qilingan (401 Unauthorized)! "
@@ -169,6 +230,7 @@ async def run_bot() -> None:
             raise
     finally:
         set_bot(None)
+        set_dispatcher(None)
         with suppress(Exception):
             await bot.session.close()
         for task in bg_tasks:

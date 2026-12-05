@@ -5040,3 +5040,78 @@ def test_api_close_day_preview_and_risk_confirmation(tmp_path: Path, monkeypatch
     finally:
         clear_role_cache()
         get_settings.cache_clear()
+
+
+def test_telegram_webhook_endpoint_checks_secret_and_feeds_dispatcher(tmp_path: Path, monkeypatch) -> None:
+    """Webhook mode: only Telegram (with the secret header) can push updates; they reach the dispatcher."""
+    import httpx
+    import api.app as api_app_mod
+    import api.deps as deps
+    from aiogram import Bot, Dispatcher, Router
+    from aiogram.types import Message
+    from bot.auth import clear_role_cache
+    from config import get_settings
+
+    monkeypatch.setenv("BOT_TOKEN", "123456:TEST_WEBHOOK_TOKEN")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "")
+    get_settings.cache_clear()
+    clear_role_cache()
+
+    async def scenario() -> None:
+        seen: list[str] = []
+        done = asyncio.Event()
+        dp = Dispatcher()
+        r = Router()
+
+        @r.message()
+        async def _echo(message: Message) -> None:
+            seen.append(message.text or "")
+            done.set()
+
+        dp.include_router(r)
+        bot = Bot("123456:TEST_WEBHOOK_TOKEN")
+        app = api_app_mod.create_api_app()
+        upd = {
+            "update_id": 1,
+            "message": {
+                "message_id": 5,
+                "date": 1764900000,
+                "chat": {"id": 42, "type": "private"},
+                "from": {"id": 42, "is_bot": False, "first_name": "Ali"},
+                "text": "salom",
+            },
+        }
+        secret = deps.telegram_webhook_secret()
+        assert len(secret) == 64 and secret == deps.telegram_webhook_secret()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+                deps.set_bot(None)
+                deps.set_dispatcher(None)
+                r1 = await c.post("/tg/webhook", json=upd, headers={"X-Telegram-Bot-Api-Secret-Token": secret})
+                assert r1.status_code == 503  # bot not started yet -> Telegram retries later
+
+                deps.set_bot(bot)
+                deps.set_dispatcher(dp)
+                assert (await c.post("/tg/webhook", json=upd)).status_code == 403
+                bad = {"X-Telegram-Bot-Api-Secret-Token": "wrong"}
+                assert (await c.post("/tg/webhook", json=upd, headers=bad)).status_code == 403
+
+                ok = await c.post("/tg/webhook", json=upd, headers={"X-Telegram-Bot-Api-Secret-Token": secret})
+                assert ok.status_code == 200 and ok.json() == {"ok": True}
+                await asyncio.wait_for(done.wait(), 5)
+                assert seen == ["salom"]
+
+                junk = await c.post(
+                    "/tg/webhook", content=b"not json", headers={"X-Telegram-Bot-Api-Secret-Token": secret}
+                )
+                assert junk.status_code == 200
+        finally:
+            deps.set_bot(None)
+            deps.set_dispatcher(None)
+            await bot.session.close()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        clear_role_cache()
+        get_settings.cache_clear()

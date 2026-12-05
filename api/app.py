@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 from datetime import datetime, timedelta, timezone
 import html
 import io
 import json
+import logging
 import mimetypes
 from typing import Optional
 
 from aiogram.types import BufferedInputFile
+from aiogram.types import Update as TgUpdate
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -37,14 +40,17 @@ from api.auth import (
 )
 from api.deps import (
     APK_BINARY_PATH,
+    dispatch_webhook_update,
     get_apk_version_metadata,
     get_bot,
+    get_dispatcher,
     get_local_photo_path,
     has_local_photo,
     post_nakladnoy_to_telegram_group,
     save_local_photo,
     sync_existing_group_message,
     telegram_display_name,
+    telegram_webhook_secret,
 )
 from api.schemas import (
     BotPrefsUpdateRequest,
@@ -192,6 +198,8 @@ _WEBAPP_NO_CACHE_FILES = {
 _WEBAPP_NO_CACHE_HEADERS = {"Cache-Control": "no-cache, no-store, must-revalidate"}
 _WEBAPP_STATIC_CACHE_HEADERS = {"Cache-Control": "public, max-age=86400"}
 
+
+logger = logging.getLogger("hisobot_bot.api")
 
 def _reconciliation_to_out(rec: CashReconciliation, report_date: str) -> CashReconciliationOut:
     return CashReconciliationOut(
@@ -393,6 +401,25 @@ def create_api_app() -> FastAPI:
         if not request.url.path.startswith("/webapp"):
             response.headers.setdefault("X-Frame-Options", "DENY")
         return response
+
+    @app.post("/tg/webhook", include_in_schema=False)
+    async def telegram_webhook(request: Request) -> dict:
+        """Telegram Bot API webhook (TELEGRAM_MODE=webhook). Verified by the secret header."""
+        sent = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not hmac.compare_digest(sent.encode(), telegram_webhook_secret().encode()):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="forbidden")
+        bot = get_bot()
+        dp = get_dispatcher()
+        if bot is None or dp is None:
+            # Telegram retries later; updates are not lost.
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="bot not ready")
+        try:
+            update = TgUpdate.model_validate(await request.json(), context={"bot": bot})
+        except Exception:
+            logger.warning("Bad webhook payload", exc_info=True)
+            return {"ok": True}  # never make Telegram retry a payload we cannot parse
+        dispatch_webhook_update(dp, bot, update)
+        return {"ok": True}
 
     cached_bot_username: Optional[str] = None
     idempotency_locks: dict[str, asyncio.Lock] = {}

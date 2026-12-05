@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     API_HOST: str = "0.0.0.0"
     API_PORT: int = 8088
     API_PUBLIC_URL: str = "https://hisobchi.okaposai.uz"
+    # "polling" (default, for local runs) or "webhook": Telegram pushes updates to
+    # {API_PUBLIC_URL}/tg/webhook, so no long-lived outgoing connection is needed.
+    TELEGRAM_MODE: str = "polling"
+    # Optional; derived from BOT_TOKEN when empty. Allowed chars: A-Z a-z 0-9 _ -
+    TELEGRAM_WEBHOOK_SECRET: str = ""
 
     @field_validator("BOT_TOKEN")
     @classmethod

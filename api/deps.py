@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
 from pathlib import Path
 from typing import Optional
 
-from aiogram import Bot
-from aiogram.types import BufferedInputFile
+from aiogram import Bot, Dispatcher
+from aiogram.types import BufferedInputFile, Update
 
+from config import get_settings
 from bot.handlers.wallet_nakladnoy import (
     _schedule_group_sync,
     _sync_nakladnoy_group_message,
@@ -74,6 +76,44 @@ def get_apk_version_metadata() -> dict:
         meta["size_bytes"] = int(st.st_size)
         meta["available"] = True
     return meta
+
+
+_ACTIVE_DISPATCHER: Optional[Dispatcher] = None
+_WEBHOOK_TASKS: set[asyncio.Task] = set()
+
+
+def set_dispatcher(dp: Optional[Dispatcher]) -> None:
+    """Register the dispatcher that handles webhook updates (webhook mode only)."""
+    global _ACTIVE_DISPATCHER
+    _ACTIVE_DISPATCHER = dp
+
+
+def get_dispatcher() -> Optional[Dispatcher]:
+    return _ACTIVE_DISPATCHER
+
+
+def telegram_webhook_secret() -> str:
+    """Secret Telegram sends in X-Telegram-Bot-Api-Secret-Token with every webhook call."""
+    settings = get_settings()
+    explicit = (settings.TELEGRAM_WEBHOOK_SECRET or "").strip()
+    if explicit:
+        return explicit
+    return hashlib.sha256(f"hisobchi-webhook:{settings.BOT_TOKEN}".encode()).hexdigest()
+
+
+def dispatch_webhook_update(dp: Dispatcher, bot: Bot, update: Update) -> None:
+    """Handle an update in the background so Telegram gets its 200 immediately
+    (handlers may wait on AI or group posts for many seconds)."""
+
+    async def _run() -> None:
+        try:
+            await dp.feed_update(bot, update)
+        except Exception:
+            logger.exception("Webhook update %s failed", update.update_id)
+
+    task = asyncio.create_task(_run())
+    _WEBHOOK_TASKS.add(task)
+    task.add_done_callback(_WEBHOOK_TASKS.discard)
 
 
 def set_bot(bot: Optional[Bot]) -> None:
