@@ -4925,3 +4925,21 @@ def test_session_excel_has_origin_day_and_staff_columns(tmp_path: Path) -> None:
         assert any(str(v).strip().startswith("20.11.2026 kungi qarzlar (1 ta)") for v in labels)
 
     asyncio.run(_run_with_db(tmp_path, scenario))
+
+
+def test_remember_staff_name_fills_names_on_backfilled_rows(tmp_path: Path) -> None:
+    """Rows recovered from the audit log carry only an id; the name appears once the user is seen."""
+    from database.crud import _STAFF_NAME_SEEN, remember_staff_name
+
+    async def scenario(db: AsyncSession) -> None:
+        _STAFF_NAME_SEEN.pop(951, None)
+        p = await create_pending_nakladnoy(db, "NAFIS", 500_000)
+        await confirm_nakladnoy(db, p.id)
+        p.created_by = 951
+        p.paid_by = 951
+        await db.commit()
+        await remember_staff_name(db, 951, "Jasur Karimov")
+        await db.refresh(p)
+        assert (p.created_by_name, p.paid_by_name) == ("Jasur Karimov", "Jasur Karimov")
+
+    asyncio.run(_run_with_db(tmp_path, scenario))

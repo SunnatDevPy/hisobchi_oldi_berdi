@@ -11,7 +11,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -836,8 +836,20 @@ async def remember_staff_name(db: AsyncSession, user_id: int, full_name: str) ->
         db.add(StaffProfile(user_id=int(user_id), full_name=name))
     elif prof.full_name != name:
         prof.full_name = name
+    # Older rows recovered from the audit log only know the user id: give them a name.
+    uid = int(user_id)
+    await db.execute(
+        update(NakladnoyPayment)
+        .where(NakladnoyPayment.created_by == uid, NakladnoyPayment.created_by_name.is_(None))
+        .values(created_by_name=name)
+    )
+    await db.execute(
+        update(NakladnoyPayment)
+        .where(NakladnoyPayment.paid_by == uid, NakladnoyPayment.paid_by_name.is_(None))
+        .values(paid_by_name=name)
+    )
     await db.commit()
-    _STAFF_NAME_SEEN[int(user_id)] = name
+    _STAFF_NAME_SEEN[uid] = name
 
 
 async def get_nakladnoy(db: AsyncSession, payment_id: int) -> Optional[NakladnoyPayment]:
