@@ -16,6 +16,7 @@ import 'security.dart';
 import 'shift_breakdown.dart';
 import 'staff_report.dart';
 import 'close_check.dart';
+import 'recent_actions.dart';
 import 'theme.dart';
 import 'version.dart';
 import 'widgets.dart';
@@ -3212,6 +3213,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                 ? () => _openCashDialog('kassa_debt')
                 : null,
           ),
+          const SizedBox(height: 12),
+          RecentActionsCard(
+            summary: s,
+            onOpenAll: () => _switchToTab(1),
+            onTapNakladnoy: (item) => _openNakladnoyDetail(
+              item,
+              readOnly: isViewingPast ||
+                  s.sessionStatus == 'closed' ||
+                  item.isClosedSession,
+            ),
+            onTapCashTx: (!isViewingPast && widget.api.canWrite)
+                ? (tx) => _openCashDialog(tx.sourceType, existing: tx)
+                : null,
+          ),
           const SizedBox(height: 16),
           DashboardAnalyticsSection(
             summary: s,
@@ -3513,7 +3528,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
       filtered.sort((a, b) =>
           a.supplierName.toLowerCase().compareTo(b.supplierName.toLowerCase()));
     } else {
-      filtered.sort((a, b) => b.id.compareTo(a.id));
+      filtered.sort(compareAmallarDefault);
     }
 
     final filteredSum =

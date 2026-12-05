@@ -11,6 +11,19 @@ const Color _oldDebtColor = AppTokens.debtAmber;
 const Color _todayColor = AppTokens.cashGreen;
 const Color _expenseColor = AppTokens.transferPurple;
 
+/// Default Amallar order: old debts paid in this shift first (latest payment on
+/// top), then the shift's own nakladnoys, newest first.
+int compareAmallarDefault(NakladnoyItem a, NakladnoyItem b) {
+  if (a.isOldDebtPayment != b.isOldDebtPayment) {
+    return a.isOldDebtPayment ? -1 : 1;
+  }
+  if (a.isOldDebtPayment) {
+    final byPaid = (b.paidAt ?? b.createdAt).compareTo(a.paidAt ?? a.createdAt);
+    if (byPaid != 0) return byPaid;
+  }
+  return b.id.compareTo(a.id);
+}
+
 /// '2026-12-04' -> '04.12' (+ ' (kecha)' when it is the day before [reportDate]).
 String shortDayLabel(String isoDate, {String reportDate = ''}) {
   final d = DateTime.tryParse(isoDate);

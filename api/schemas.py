@@ -86,6 +86,8 @@ class NakladnoyOut(BaseModel):
     origin_date: Optional[str] = None
     created_by_name: Optional[str] = None
     paid_by_name: Optional[str] = None
+    # Local 'YYYY-MM-DD HH:MM' when a debt was paid off (None for never-debt rows).
+    paid_at: Optional[str] = None
 
 
 class NakladnoyUpdateRequest(BaseModel):

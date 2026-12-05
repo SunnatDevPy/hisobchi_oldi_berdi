@@ -3644,9 +3644,13 @@ class NakladnoyListCard extends StatelessWidget {
                                               color: textSecondaryOf(context)),
                                           const SizedBox(width: 3),
                                           Text(
-                                            item.reportDate != null
-                                                ? '${item.reportDate} • ${item.timeHm}'
-                                                : item.timeHm,
+                                            item.isOldDebtPayment &&
+                                                    (item.paidAt?.length ?? 0) >=
+                                                        16
+                                                ? "to'landi ${item.paidAt!.substring(11, 16)}"
+                                                : item.reportDate != null
+                                                    ? '${item.reportDate} • ${item.timeHm}'
+                                                    : item.timeHm,
                                             style: TextStyle(
                                               fontSize: 12,
                                               fontWeight: FontWeight.w600,

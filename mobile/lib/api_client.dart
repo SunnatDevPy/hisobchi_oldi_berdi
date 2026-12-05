@@ -104,6 +104,9 @@ class NakladnoyItem {
   final String? createdByName;
   final String? paidByName;
 
+  /// 'YYYY-MM-DD HH:MM' when a debt was paid off; null otherwise.
+  final String? paidAt;
+
   bool get isClosedSession => sessionStatus == 'closed';
   bool get isOldDebtPayment => originDate != null && originDate!.isNotEmpty;
 
@@ -129,6 +132,7 @@ class NakladnoyItem {
     this.originDate,
     this.createdByName,
     this.paidByName,
+    this.paidAt,
   });
 
   factory NakladnoyItem.fromJson(Map<String, dynamic> j) => NakladnoyItem(
@@ -153,6 +157,7 @@ class NakladnoyItem {
         originDate: j['origin_date']?.toString(),
         createdByName: _optName(j['created_by_name']),
         paidByName: _optName(j['paid_by_name']),
+        paidAt: _optName(j['paid_at']),
       );
 }
 

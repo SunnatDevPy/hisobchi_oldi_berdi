@@ -260,6 +260,7 @@ def _serialize_nakladnoy(
         group_message_id=n.group_message_id,
         created_at=format_local_dt(n.created_at, "%Y-%m-%d %H:%M"),
         time_hm=format_local_dt(n.created_at, "%H:%M"),
+        paid_at=format_local_dt(n.paid_at, "%Y-%m-%d %H:%M") if getattr(n, "paid_at", None) else None,
         report_date=report_date,
         session_status=session_status,
         origin_date=origin_date,

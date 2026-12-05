@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hisobchi_app/api_client.dart';
 import 'package:hisobchi_app/close_check.dart';
+import 'package:hisobchi_app/recent_actions.dart';
 import 'package:hisobchi_app/custom_camera.dart';
 import 'package:hisobchi_app/main.dart';
 import 'package:hisobchi_app/offline_sync.dart';
@@ -2449,5 +2450,75 @@ void main() {
     await tester.tap(find.text('Baribir yopish'));
     await tester.pumpAndSettle();
     expect(got?.confirmedRisk, isTrue);
+  });
+
+  group('Amallar order and Dashboard recent actions', () {
+    Map<String, dynamic> nak(int id, String sup, num amt, String created,
+            {bool debt = false, String? origin, String? paidAt, String? by, String? paidBy}) =>
+        {
+          'id': id, 'session_id': 7, 'display_num': '#$id', 'supplier_name': sup,
+          'amount': amt, 'payment_method': 'cash', 'is_debt': debt, 'note': '',
+          'has_photo': false, 'in_group': false, 'created_at': created,
+          'time_hm': created.substring(11), 'origin_date': origin,
+          'paid_at': paidAt, 'created_by_name': by, 'paid_by_name': paidBy,
+        };
+    final s = StatusSummary.fromJson({
+      'session_id': 7, 'report_date': '2026-11-21', 'session_status': 'open',
+      'opening_balance': 0, 'main_cash_in': 3000000, 'kassa_debt_today': 0,
+      'kassa_repay_today': 0, 'total_available_inflow': 3000000,
+      'total_nakladnoy_spent': 1400000, 'expected_cash': 1550000,
+      'total_kassa_debt_outstanding': 0, 'group_info': const <String, dynamic>{},
+      'expense_today': 50000, 'total_card_spent': 0, 'total_transfer_spent': 0,
+      'total_debt_nakladnoy': 700000, 'all_unpaid_debt_count': 1,
+      'all_unpaid_debt_total': 700000,
+      'cash_transactions': [
+        {'id': 3, 'session_id': 7, 'amount': 3000000, 'source_type': 'main', 'note': '',
+         'created_at': '2026-11-21 09:00', 'time_hm': '09:00', 'created_by_name': 'Sardor'},
+        {'id': 4, 'session_id': 7, 'amount': 50000, 'source_type': 'expense', 'note': 'non',
+         'created_at': '2026-11-21 13:30', 'time_hm': '13:30'},
+      ],
+      'nakladnoys': [
+        nak(11, 'NAFIS', 1000000, '2026-11-20 10:00',
+            origin: '2026-11-20', paidAt: '2026-11-21 13:00', by: 'Olim', paidBy: 'Sardor'),
+        nak(15, 'OMBOR', 400000, '2026-11-21 12:00', by: 'Olim'),
+        nak(16, 'QASSOB', 700000, '2026-11-21 14:00', debt: true, by: 'Olim'),
+      ],
+    });
+
+    test('old debts paid today come first in Amallar', () {
+      final list = [...s.nakladnoys]..sort(compareAmallarDefault);
+      expect(list.map((n) => n.id), [11, 16, 15]);
+    });
+
+    test('recent actions merge nakladnoys, debt payments and cash ops', () {
+      final r = buildRecentActions(s);
+      expect(r.map((a) => a.title), [
+        'Nakladnoy — QASSOB',
+        'Xarajat',
+        "Qarz to'landi — NAFIS",
+        'Nakladnoy — OMBOR',
+        'Pul oldim',
+      ]);
+      expect(r[2].who, 'Sardor');
+      expect(r[2].detail, '20.11 qarzi');
+      expect(r[0].kind, RecentKind.debtTaken);
+      expect(buildRecentActions(s, limit: 2).length, 2);
+    });
+
+    testWidgets('dashboard card shows the last actions', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RecentActionsCard(summary: s, onOpenAll: () {}),
+          ),
+        ),
+      ));
+      expect(find.text('Oxirgi amallar'), findsOneWidget);
+      expect(find.text("Qarz to'landi — NAFIS"), findsOneWidget);
+      expect(find.text('13:00 • 20.11 qarzi • Sardor'), findsOneWidget);
+      expect(find.text('+3 000 000'), findsOneWidget);
+      expect(find.text('Barchasi'), findsOneWidget);
+    });
   });
 }
