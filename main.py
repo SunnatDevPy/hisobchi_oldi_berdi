@@ -12,6 +12,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.methods import GetUpdates
 from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, MenuButtonWebApp, WebAppInfo
 
 from bot.auth import refresh_role_cache
@@ -33,14 +34,25 @@ logger = logging.getLogger("hisobot_bot")
 
 
 class IPv4AiohttpSession(AiohttpSession):
-    """Force IPv4 to api.telegram.org and recycle idle sockets to avoid silent NAT stalls on VPS."""
+    """IPv4-only Telegram session that never reuses pooled sockets.
+
+    On the VPS a reused keep-alive socket went dead silently about every 10 minutes; the next
+    getUpdates then hung for session timeout + polling timeout (80 s) before retrying, so users'
+    messages waited that long. A fresh connection per request avoids that, and a stuck long-poll
+    is cut after polling timeout + 10 s instead of 80 s as a safety net."""
+
+    GET_UPDATES_GRACE = 10
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self._connector_init["family"] = socket.AF_INET
-        # Short keep-alive: stale pooled sockets silently dropped by NAT caused 60s+ polling hangs.
-        self._connector_init["keepalive_timeout"] = 8
+        self._connector_init["force_close"] = True
         self._connector_init["enable_cleanup_closed"] = True
+
+    async def make_request(self, bot, method, timeout=None):
+        if isinstance(method, GetUpdates):
+            timeout = int(method.timeout or 0) + self.GET_UPDATES_GRACE
+        return await super().make_request(bot, method, timeout=timeout)
 
 
 async def _register_bot_commands(bot: Bot) -> None:

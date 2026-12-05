@@ -15,6 +15,7 @@ import 'platform_bridge.dart';
 import 'security.dart';
 import 'shift_breakdown.dart';
 import 'staff_report.dart';
+import 'close_check.dart';
 import 'theme.dart';
 import 'version.dart';
 import 'widgets.dart';
@@ -4708,9 +4709,14 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
     }
     setState(() => _closing = true);
     try {
+      final preview = await widget.api.previewCloseDay(counted);
+      if (!mounted) return;
+      final decision = await showCloseDayCheckDialog(context, preview);
+      if (decision == null) return;
       final res = await widget.api.closeDay(
         counted,
         note: _reconcileNoteCtrl.text.trim(),
+        confirmRisk: decision.confirmedRisk,
       );
       _countedCtrl.clear();
       _reconcileNoteCtrl.clear();

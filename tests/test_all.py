@@ -4943,3 +4943,95 @@ def test_remember_staff_name_fills_names_on_backfilled_rows(tmp_path: Path) -> N
         assert (p.created_by_name, p.paid_by_name) == ("Jasur Karimov", "Jasur Karimov")
 
     asyncio.run(_run_with_db(tmp_path, scenario))
+
+
+def test_close_risk_rules_and_shift_staff_activity(tmp_path: Path) -> None:
+    """Negative expected cash and big / round differences are flagged; staff list says who moved cash."""
+    from bot.handlers.wallet_nakladnoy import render_shift_staff_lines
+    from database.crud import assess_close_risk, mark_nakladnoy_as_paid, session_staff_activity
+
+    async def scenario(db: AsyncSession) -> None:
+        s1 = await get_or_create_open_session(db, report_date="2026-11-20")
+        old = await create_pending_nakladnoy(db, "NAFIS", 400_000, session_id=s1.id, created_by=1, created_by_name="Olim")
+        await confirm_nakladnoy(db, old.id, is_debt=True)
+        await close_cash_session(db, s1.id, actual_counted_cash=0)
+
+        s2 = await get_or_create_open_session(db, report_date="2026-11-21")
+        p = await create_pending_nakladnoy(db, "OMBOR", 1_000_000, session_id=s2.id, created_by=2, created_by_name="Sardor")
+        await confirm_nakladnoy(db, p.id)
+        await mark_nakladnoy_as_paid(db, old.id, user_id=3)
+        sm = await compute_session_summary(db, s2.id)
+        assert sm.expected_cash == -1_400_000  # no "Pul oldim" entered yet
+        w = assess_close_risk(sm, 0)
+        assert any("manfiy" in x for x in w) and any("Farq katta" in x for x in w)
+
+        await add_cash_transaction(db, 2_000_000, source_type="main", session_id=s2.id, created_by=2, created_by_name="Sardor")
+        sm = await compute_session_summary(db, s2.id)
+        assert sm.expected_cash == 600_000
+        assert assess_close_risk(sm, 600_000) == []
+        assert assess_close_risk(sm, 560_000) == []  # small shortage: no second confirmation
+        w = assess_close_risk(sm, 1_600_000)  # +1 000 000 exactly: big and round
+        assert len(w) == 2 and "yumaloq" in w[1]
+
+        staff = {r["name"]: r for r in session_staff_activity(sm)}
+        assert staff["Sardor"]["nakladnoy_count"] == 1 and staff["Sardor"]["cash_in"] == 2_000_000
+        # Old debt paid today is attributed to whoever paid it, not the original sender.
+        assert "Olim" not in staff
+        payer = next(n for n in staff if n not in ("Sardor",))
+        assert staff[payer]["nakladnoy_total"] == 400_000
+        assert any("Sardor" in ln for ln in render_shift_staff_lines(sm))
+
+    asyncio.run(_run_with_db(tmp_path, scenario))
+
+
+def test_api_close_day_preview_and_risk_confirmation(tmp_path: Path, monkeypatch) -> None:
+    """The app previews the close; a risky close is refused (409) unless confirm_risk=true."""
+    import httpx
+    import api.app as api_app_mod
+    import api.auth as api_auth_mod
+    from bot.auth import clear_role_cache
+    from config import get_settings
+
+    monkeypatch.setenv("BOT_TOKEN", "987654:TEST_BOT_CLOSE_RISK")
+    monkeypatch.setenv("ADMIN_IDS", "111")
+    get_settings.cache_clear()
+    clear_role_cache()
+
+    async def scenario() -> None:
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{(tmp_path / 'close_risk.db').as_posix()}")
+        monkeypatch.setattr(api_app_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_auth_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_app_mod, "get_bot", lambda: None)
+        api_auth_mod.clear_auth_memory_state()
+        try:
+            await init_db(engine_override=eng, session_maker_override=maker)
+            async with maker() as db:
+                tok, _ = await api_auth_mod.issue_api_token(db, user_id=111, device_name="Pytest close")
+            h = {"Authorization": f"Bearer {tok}"}
+            app = api_app_mod.create_api_app()
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+                r = await c.post("/cash", json={"amount": 1_000_000, "source_type": "main"}, headers=h)
+                assert r.status_code == 200
+
+                pv = (await c.post("/day/close/preview", json={"actual_counted_cash": 1_000_000}, headers=h)).json()
+                assert pv["expected_cash"] == 1_000_000 and pv["difference"] == 0 and pv["warnings"] == []
+                assert pv["staff"] and pv["staff"][0]["cash_in"] == 1_000_000
+
+                pv = (await c.post("/day/close/preview", json={"actual_counted_cash": 3_000_000}, headers=h)).json()
+                assert pv["difference"] == 2_000_000 and len(pv["warnings"]) == 2
+
+                r = await c.post("/day/close", json={"actual_counted_cash": 3_000_000}, headers=h)
+                assert r.status_code == 409 and "Farq katta" in r.json()["detail"]
+
+                r = await c.post(
+                    "/day/close", json={"actual_counted_cash": 3_000_000, "confirm_risk": True}, headers=h
+                )
+                assert r.status_code == 200 and r.json()["difference"] == 2_000_000
+        finally:
+            await eng.dispose()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        clear_role_cache()
+        get_settings.cache_clear()

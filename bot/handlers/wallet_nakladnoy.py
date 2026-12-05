@@ -23,6 +23,7 @@ from bot.keyboards import (
     cancel_reply_keyboard,
     cash_tx_edit_kb,
     close_day_confirm_kb,
+    close_day_risk_kb,
     confirmed_nakladnoy_edit_kb,
     debt_nakladnoys_list_kb,
     delete_confirm_kb,
@@ -41,6 +42,8 @@ from bot.states import WalletStates
 from database.crud import (
     resolve_staff_name,
     SessionSummary,
+    assess_close_risk,
+    session_staff_activity,
     add_cash_transaction,
     close_cash_session,
     compute_session_summary,
@@ -2767,6 +2770,30 @@ async def cb_cash_delete(cb: CallbackQuery) -> None:
 # ---------------------------------------------------------------------------
 
 
+def render_close_risk_lines(warnings: list[str]) -> list[str]:
+    if not warnings:
+        return []
+    return ["🚨 <b>DIQQAT, tekshiring:</b>"] + [f"• {html.escape(w)}" for w in warnings]
+
+
+def render_shift_staff_lines(summary: SessionSummary) -> list[str]:
+    """Who handled cash in this shift (for shortages: who to ask)."""
+    rows = session_staff_activity(summary)
+    if not rows:
+        return []
+    lines = ["👥 <b>Smenada kim nima kiritdi:</b>"]
+    for r in rows:
+        parts = []
+        if r["nakladnoy_count"]:
+            parts.append(f"{r['nakladnoy_count']} ta nakladnoy ({format_uzs(r['nakladnoy_total'])})")
+        if r["cash_in"]:
+            parts.append(f"kirim +{format_uzs(r['cash_in'])}")
+        if r["cash_out"]:
+            parts.append(f"chiqim −{format_uzs(r['cash_out'])}")
+        lines.append(f"  👤 {html.escape(r['name'])}: " + (", ".join(parts) or "—"))
+    return lines
+
+
 async def handle_close_day_start(
     message: Message, state: FSMContext, actor_id: Optional[int] = None
 ) -> None:
@@ -2787,8 +2814,14 @@ async def handle_close_day_start(
         f"💵 Jami summa: <b>{format_uzs(summary.total_available_inflow)}</b>\n"
         f"➖ Umumiy rasxod ({len(summary.confirmed_nakladnoys)} ta nakladnoy): <b>{format_uzs(summary.total_nakladnoy_spent)}</b>\n"
         f"💰 <b>Qo'lda qolishi kerak: {format_uzs(summary.expected_cash)} so'm</b>\n"
-        "===============================\n\n"
-        "🖐 <b>Qo'lingizdagi pulni sanab kiriting</b> (matn yoki ovozda, masalan: <code>1 500 000</code>):",
+        "===============================\n"
+        + (
+            "🚨 <b>Qolishi kerak summa manfiy!</b> «Pul oldim» yoki kassadan olingan pul "
+            "kiritilmagan bo'lishi mumkin — avval kirimni tekshiring.\n"
+            if summary.expected_cash < -0.5
+            else ""
+        )
+        + "\n🖐 <b>Qo'lingizdagi pulni sanab kiriting</b> (matn yoki ovozda, masalan: <code>1 500 000</code>):",
         parse_mode="HTML",
         reply_markup=cancel_reply_keyboard(),
     )
@@ -2850,6 +2883,15 @@ async def process_counted_cash(message: Message, state: FSMContext) -> None:
     else:
         diff_msg = f"➕ <b>Ortiqcha: +{format_uzs(diff)} so'm</b>"
 
+    warnings = assess_close_risk(summary, counted)
+    extra: list[str] = []
+    if warnings:
+        extra += render_close_risk_lines(warnings) + ["==============================="]
+    if abs(diff) >= 1:
+        staff_lines = render_shift_staff_lines(summary)
+        if staff_lines:
+            extra += staff_lines + ["==============================="]
+
     await state.clear()
     await message.answer(
         f"📊 <b>SVERKA NATIJASI ({summary.session.report_date})</b>\n"
@@ -2857,13 +2899,46 @@ async def process_counted_cash(message: Message, state: FSMContext) -> None:
         f"💰 Qolishi kerak edi: <b>{format_uzs(summary.expected_cash)} so'm</b>\n"
         f"🖐 Siz sanadingiz: <b>{format_uzs(counted)} so'm</b>\n"
         f"⚖️ Farq: {diff_msg}\n"
-        "===============================\n\n"
-        "Agar xato bo'lsa, <b>✏️ Xatoni to'g'irlash</b> orqali nakladnoylarni tuzating va qayta kiriting. "
+        "===============================\n"
+        + ("\n".join(extra) + "\n" if extra else "")
+        + "\nAgar xato bo'lsa, <b>✏️ Xatoni to'g'irlash</b> orqali nakladnoylarni tuzating va qayta kiriting. "
         "Hammasi joyida bo'lsa kunni yoping:",
         parse_mode="HTML",
-        reply_markup=close_day_confirm_kb(summary.session.id, counted),
+        reply_markup=close_day_confirm_kb(summary.session.id, counted, risky=bool(warnings)),
     )
     await message.answer("👇 Qaroringizni tanlang:", reply_markup=main_menu_keyboard())
+
+
+@router.callback_query(F.data.startswith("close_day:warn:"))
+async def cb_close_day_warn(cb: CallbackQuery) -> None:
+    """Second confirmation for a risky close: restate the problem, require an explicit 'close anyway'."""
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    parts = cb.data.split(":")
+    sess_id = int(parts[2])
+    counted = float(parts[3])
+    async with async_session_maker() as db:
+        summary = await compute_session_summary(db, sess_id)
+    if summary.session.status == "closed":
+        await cb.answer("Bu kun allaqachon yopilgan!", show_alert=True)
+        return
+    warnings = assess_close_risk(summary, counted)
+    lines = render_close_risk_lines(warnings) or ["ℹ️ Ma'lumotlar o'zgardi, farq endi katta emas."]
+    await cb.message.answer(
+        "\n".join(
+            lines
+            + [
+                "",
+                f"💰 Qolishi kerak: <b>{format_uzs(summary.expected_cash)}</b> | "
+                f"🖐 Sanalgan: <b>{format_uzs(counted)}</b>",
+                "",
+                "Hammasini tekshirdingizmi? Smena yopilgandan keyin farq arxivda shunday qoladi.",
+            ]
+        ),
+        parse_mode="HTML",
+        reply_markup=close_day_risk_kb(sess_id, counted),
+    )
+    await cb.answer()
 
 
 @router.callback_query(F.data.startswith("close_day:confirm:"))
@@ -2904,6 +2979,10 @@ async def cb_close_day_confirm(cb: CallbackQuery) -> None:
     breakdown_lines = render_payment_breakdown_lines(closed)
     if breakdown_lines:
         summary_msg += "\n" + "\n".join(breakdown_lines) + "\n==============================="
+    if abs(diff) >= 1:
+        staff_lines = render_shift_staff_lines(closed)
+        if staff_lines:
+            summary_msg += "\n" + "\n".join(staff_lines) + "\n==============================="
 
     if kassa_group:
         try:

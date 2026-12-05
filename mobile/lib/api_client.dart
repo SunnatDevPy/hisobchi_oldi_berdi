@@ -931,9 +931,22 @@ class HisobchiApiClient {
     }
   }
 
+  /// Expected cash, difference, warnings and who handled cash — before closing the shift.
+  Future<Map<String, dynamic>> previewCloseDay(double actualCountedCash) async {
+    final res = await _http
+        .post(
+          _uri('/day/close/preview'),
+          headers: _headers(),
+          body: jsonEncode({'actual_counted_cash': actualCountedCash}),
+        )
+        .timeout(const Duration(seconds: 15));
+    return _decodeJson(res);
+  }
+
   Future<Map<String, dynamic>> closeDay(
     double actualCountedCash, {
     String note = '',
+    bool confirmRisk = false,
   }) async {
     final res = await _http
         .post(
@@ -942,6 +955,7 @@ class HisobchiApiClient {
           body: jsonEncode({
             'actual_counted_cash': actualCountedCash,
             'note': note.trim(),
+            'confirm_risk': confirmRisk,
           }),
         )
         .timeout(const Duration(seconds: 15));

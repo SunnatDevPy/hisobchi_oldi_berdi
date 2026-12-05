@@ -750,17 +750,26 @@ def cash_tx_edit_kb(tx_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def close_day_confirm_kb(session_id: int, counted: float) -> InlineKeyboardMarkup:
-    """Confirmation keyboard after user enters counted physical cash."""
+def close_day_confirm_kb(session_id: int, counted: float, risky: bool = False) -> InlineKeyboardMarkup:
+    """Confirmation keyboard after user enters counted physical cash.
+
+    When the close looks wrong (negative expected cash, big difference) the close button
+    leads to a second confirmation step instead of closing right away."""
     counted_int = round(counted)
+    close_btn = (
+        InlineKeyboardButton(
+            text="⚠️ Farq bilan kunni yopish...",
+            callback_data=f"close_day:warn:{session_id}:{counted_int}",
+        )
+        if risky
+        else InlineKeyboardButton(
+            text="✅ Kunni yopish va History'ga saqlash",
+            callback_data=f"close_day:confirm:{session_id}:{counted_int}",
+        )
+    )
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Kunni yopish va History'ga saqlash",
-                    callback_data=f"close_day:confirm:{session_id}:{counted_int}",
-                )
-            ],
+            [close_btn],
             [
                 InlineKeyboardButton(
                     text="💾 Oraliq sverka saqlash (yopmasdan)",
@@ -776,6 +785,25 @@ def close_day_confirm_kb(session_id: int, counted: float) -> InlineKeyboardMarku
                     text="✏️ Xatoni to'g'irlash",
                     callback_data="edit_menu:open",
                 ),
+            ],
+        ]
+    )
+
+
+def close_day_risk_kb(session_id: int, counted: float) -> InlineKeyboardMarkup:
+    """Second step for a risky shift close: explicit 'close anyway' or go back and fix."""
+    counted_int = round(counted)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Ha, tekshirdim — baribir yopish",
+                    callback_data=f"close_day:confirm:{session_id}:{counted_int}",
+                )
+            ],
+            [
+                InlineKeyboardButton(text="🔄 Qayta sanash", callback_data="close_day:recount"),
+                InlineKeyboardButton(text="✏️ Xatoni to'g'irlash", callback_data="edit_menu:open"),
             ],
         ]
     )

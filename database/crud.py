@@ -3413,3 +3413,62 @@ async def get_staff_report(db: AsyncSession, date_from: str, date_to: str) -> di
             "debts_paid_total": sum(r["debts_paid_total"] for r in items),
         },
     }
+
+
+# --- Shift close safety check ----------------------------------------------
+
+CLOSE_DIFF_WARN = 100_000  # |counted - expected| at or above this needs a second confirmation
+CLOSE_ROUND_DIFF = 500_000  # big round differences usually mean a forgotten entry
+
+
+def _fmt_sum(v: float) -> str:
+    return f"{round(v):,}".replace(",", " ")
+
+
+def assess_close_risk(summary: "SessionSummary", counted: float) -> List[str]:
+    """Plain-text warnings that should stop a shift from being closed with one tap."""
+    warnings: List[str] = []
+    expected = float(summary.expected_cash or 0)
+    diff = float(counted) - expected
+    if expected < -0.5:
+        warnings.append(
+            f"Qo'lda qolishi kerak summa manfiy (−{_fmt_sum(abs(expected))} so'm). "
+            "Odatda bu «Pul oldim» yoki kassadan olingan pul kiritilmaganini bildiradi."
+        )
+    if abs(diff) >= CLOSE_DIFF_WARN:
+        kind = "Kamomad" if diff < 0 else "Ortiqcha"
+        sign = "−" if diff < 0 else "+"
+        warnings.append(f"Farq katta: {kind} {sign}{_fmt_sum(abs(diff))} so'm.")
+        if abs(diff) >= CLOSE_ROUND_DIFF and round(abs(diff)) % 50_000 == 0:
+            warnings.append(
+                "Farq yumaloq summa — biror kirim, kassa amali yoki nakladnoy kiritilmay qolgan bo'lishi mumkin."
+            )
+    return warnings
+
+
+def session_staff_activity(summary: "SessionSummary") -> List[dict]:
+    """Who moved cash in this shift: nakladnoys paid in cash (today's by sender, old debts by payer)
+    and cash operations entered. Unknown authors are grouped as "Noma'lum"."""
+    origin = summary.payment_origin or {}
+    acc: Dict[str, dict] = {}
+
+    def row(name: Optional[str]) -> dict:
+        key = (name or "").strip() or "Noma'lum"
+        return acc.setdefault(
+            key,
+            {"name": key, "nakladnoy_count": 0, "nakladnoy_total": 0.0, "cash_count": 0, "cash_in": 0.0, "cash_out": 0.0},
+        )
+
+    for n in summary.confirmed_nakladnoys:
+        who = (n.paid_by_name or n.created_by_name) if n.id in origin else (n.created_by_name or n.paid_by_name)
+        r = row(who)
+        r["nakladnoy_count"] += 1
+        r["nakladnoy_total"] += float(n.amount or 0)
+    for t in summary.cash_transactions:
+        r = row(t.created_by_name)
+        r["cash_count"] += 1
+        if t.source_type in ("main", "kassa_debt"):
+            r["cash_in"] += float(t.amount or 0)
+        else:
+            r["cash_out"] += float(t.amount or 0)
+    return sorted(acc.values(), key=lambda r: (r["name"] == "Noma'lum", -(r["nakladnoy_total"] + r["cash_in"])))

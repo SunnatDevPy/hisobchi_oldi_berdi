@@ -53,6 +53,8 @@ from api.schemas import (
     CashReconciliationOut,
     CashTxOut,
     CashUpdateRequest,
+    DayClosePreviewRequest,
+    DayClosePreviewResponse,
     DayCloseRequest,
     DayCloseResponse,
     ExcelSendTelegramRequest,
@@ -119,6 +121,8 @@ from database.crud import (
     get_or_create_open_session,
     get_period_statistics,
     get_staff_report,
+    assess_close_risk,
+    session_staff_activity,
     get_prixod_report,
     get_range_report_data,
     get_recent_amounts_for_supplier,
@@ -1751,6 +1755,25 @@ def create_api_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Sverka yozuvi topilmadi")
         return {"ok": True, "deleted_id": rec_id}
 
+    @app.post("/day/close/preview", response_model=DayClosePreviewResponse)
+    async def close_day_preview_endpoint(
+        payload: DayClosePreviewRequest,
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> DayClosePreviewResponse:
+        """What closing the shift with this counted cash would look like, plus warnings."""
+        async with async_session_maker() as db:
+            open_sess = await get_or_create_open_session(db)
+            summary = await compute_session_summary(db, open_sess.id)
+        counted = float(payload.actual_counted_cash)
+        return DayClosePreviewResponse(
+            report_date=summary.session.report_date,
+            expected_cash=float(summary.expected_cash),
+            actual_counted_cash=counted,
+            difference=counted - float(summary.expected_cash),
+            warnings=assess_close_risk(summary, counted),
+            staff=session_staff_activity(summary),
+        )
+
     @app.post("/day/close", response_model=DayCloseResponse)
     async def close_day_endpoint(
         payload: DayCloseRequest,
@@ -1758,6 +1781,16 @@ def create_api_app() -> FastAPI:
     ) -> DayCloseResponse:
         async with async_session_maker() as db:
             open_sess = await get_or_create_open_session(db)
+            if not payload.confirm_risk:
+                warnings = assess_close_risk(
+                    await compute_session_summary(db, open_sess.id), payload.actual_counted_cash
+                )
+                if warnings:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Smena yopilmadi — tekshiring: " + " ".join(warnings)
+                        + " Ilovani yangilang yoki tasdiqlab qayta yuboring.",
+                    )
             closed_summary = await close_cash_session(
                 db,
                 session_id=open_sess.id,

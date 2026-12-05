@@ -131,6 +131,21 @@ class StatusSummaryResponse(BaseModel):
 class DayCloseRequest(BaseModel):
     actual_counted_cash: float = Field(..., ge=0)
     note: str = Field(default="", max_length=500)
+    # Must be true to close when the close check found problems (negative expected, big difference).
+    confirm_risk: bool = False
+
+
+class DayClosePreviewRequest(BaseModel):
+    actual_counted_cash: float = Field(..., ge=0)
+
+
+class DayClosePreviewResponse(BaseModel):
+    report_date: str
+    expected_cash: float
+    actual_counted_cash: float
+    difference: float
+    warnings: List[str]
+    staff: List[Dict[str, Any]]
 
 
 class CashReconciliationCreateRequest(BaseModel):

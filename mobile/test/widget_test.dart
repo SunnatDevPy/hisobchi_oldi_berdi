@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hisobchi_app/api_client.dart';
+import 'package:hisobchi_app/close_check.dart';
 import 'package:hisobchi_app/custom_camera.dart';
 import 'package:hisobchi_app/main.dart';
 import 'package:hisobchi_app/offline_sync.dart';
@@ -2387,5 +2388,66 @@ void main() {
     await tester.pumpAndSettle();
     expect(asked, ['today', 'yesterday']);
     expect(find.text('Sardor'), findsOneWidget);
+  });
+
+  testWidgets('close-day check: plain confirm vs risky close anyway',
+      (tester) async {
+    CloseDayDecision? got;
+    Future<void> open(Map<String, dynamic> preview) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: TextButton(
+              onPressed: () async =>
+                  got = await showCloseDayCheckDialog(ctx, preview),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    await open({
+      'expected_cash': 600000,
+      'actual_counted_cash': 600000,
+      'difference': 0,
+      'warnings': <String>[],
+      'staff': <Map<String, dynamic>>[],
+    });
+    expect(find.text('Smenani yopasizmi?'), findsOneWidget);
+    await tester.tap(find.text('Ha, yopish'));
+    await tester.pumpAndSettle();
+    expect(got?.confirmedRisk, isFalse);
+
+    got = null;
+    await open({
+      'expected_cash': -1400000,
+      'actual_counted_cash': 0,
+      'difference': 1400000,
+      'warnings': ['Qolishi kerak summa manfiy', 'Farq katta'],
+      'staff': [
+        {
+          'name': 'Sardor',
+          'nakladnoy_count': 1,
+          'nakladnoy_total': 1000000,
+          'cash_in': 0,
+          'cash_out': 0,
+        }
+      ],
+    });
+    expect(find.text('Diqqat: tekshiring!'), findsOneWidget);
+    expect(find.text('• Farq katta'), findsOneWidget);
+    expect(find.textContaining('Sardor: 1 ta nakladnoy'), findsOneWidget);
+    await tester.tap(find.text('Orqaga, tuzataman'));
+    await tester.pumpAndSettle();
+    expect(got, isNull);
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Baribir yopish'));
+    await tester.pumpAndSettle();
+    expect(got?.confirmedRisk, isTrue);
   });
 }
