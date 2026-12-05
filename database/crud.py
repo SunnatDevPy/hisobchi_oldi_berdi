@@ -931,7 +931,7 @@ async def confirm_nakladnoy(
     payment.status = "confirmed"
     payment.is_debt = bool(is_debt)
     payment.payment_method = pm
-    payment.paid_at = None if is_debt else now_local()
+    payment.paid_at = None if is_debt else datetime.now(timezone.utc)
     if group_chat_id is not None:
         payment.group_chat_id = group_chat_id
     if group_message_id is not None:
@@ -1047,7 +1047,7 @@ async def mark_nakladnoy_as_paid(
             status="confirmed",
             is_debt=False,
             payment_method=pm,
-            paid_at=now_local(),
+            paid_at=datetime.now(timezone.utc),
             created_at=now_local(),
             created_by=int(user_id) if user_id else None,
             created_by_name=payer_name,
@@ -1087,7 +1087,7 @@ async def mark_nakladnoy_as_paid(
     payment.status = "confirmed"
     payment.is_debt = False
     payment.payment_method = pm
-    payment.paid_at = now_local()
+    payment.paid_at = datetime.now(timezone.utc)
     if was_debt and user_id:
         payment.paid_by = int(user_id)
         payment.paid_by_name = payer_name
@@ -1134,7 +1134,7 @@ async def set_nakladnoy_payment_method(
     payment.status = "confirmed"
     payment.payment_method = pm
     if payment.paid_at is None:
-        payment.paid_at = now_local()
+        payment.paid_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(payment)
     if old_pm != pm:
