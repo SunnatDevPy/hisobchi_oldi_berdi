@@ -34,19 +34,19 @@ logger = logging.getLogger("hisobot_bot")
 
 
 class IPv4AiohttpSession(AiohttpSession):
-    """IPv4-only Telegram session that never reuses pooled sockets.
+    """IPv4-only Telegram session with short keep-alive and a tight long-poll timeout.
 
-    On the VPS a reused keep-alive socket went dead silently about every 10 minutes; the next
-    getUpdates then hung for session timeout + polling timeout (80 s) before retrying, so users'
-    messages waited that long. A fresh connection per request avoids that, and a stuck long-poll
-    is cut after polling timeout + 10 s instead of 80 s as a safety net."""
+    The VPS's network path to api.telegram.org drops a request roughly every 10 minutes (all bots
+    on the host see it, so it is not this code). aiogram would wait session timeout + polling
+    timeout (80 s) before retrying, leaving users' messages unanswered that long; a stuck
+    getUpdates is now cut after polling timeout + 10 s."""
 
     GET_UPDATES_GRACE = 10
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self._connector_init["family"] = socket.AF_INET
-        self._connector_init["force_close"] = True
+        self._connector_init["keepalive_timeout"] = 8
         self._connector_init["enable_cleanup_closed"] = True
 
     async def make_request(self, bot, method, timeout=None):
