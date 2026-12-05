@@ -4960,6 +4960,10 @@ def test_close_risk_rules_and_shift_staff_activity(tmp_path: Path) -> None:
         p = await create_pending_nakladnoy(db, "OMBOR", 1_000_000, session_id=s2.id, created_by=2, created_by_name="Sardor")
         await confirm_nakladnoy(db, p.id)
         await mark_nakladnoy_as_paid(db, old.id, user_id=3)
+        app_n = await create_pending_nakladnoy(
+            db, "LURPAK", 0, session_id=s2.id, created_by=2, created_by_name="Sardor (ilova)"
+        )
+        await confirm_nakladnoy(db, app_n.id)
         sm = await compute_session_summary(db, s2.id)
         assert sm.expected_cash == -1_400_000  # no "Pul oldim" entered yet
         w = assess_close_risk(sm, 0)
@@ -4974,7 +4978,8 @@ def test_close_risk_rules_and_shift_staff_activity(tmp_path: Path) -> None:
         assert len(w) == 2 and "yumaloq" in w[1]
 
         staff = {r["name"]: r for r in session_staff_activity(sm)}
-        assert staff["Sardor"]["nakladnoy_count"] == 1 and staff["Sardor"]["cash_in"] == 2_000_000
+        assert staff["Sardor"]["nakladnoy_count"] == 2 and staff["Sardor"]["cash_in"] == 2_000_000
+        assert "Sardor (ilova)" not in staff  # app and bot entries are one person
         # Old debt paid today is attributed to whoever paid it, not the original sender.
         assert "Olim" not in staff
         payer = next(n for n in staff if n not in ("Sardor",))

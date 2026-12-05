@@ -3453,7 +3453,7 @@ def session_staff_activity(summary: "SessionSummary") -> List[dict]:
     acc: Dict[str, dict] = {}
 
     def row(name: Optional[str]) -> dict:
-        key = (name or "").strip() or "Noma'lum"
+        key = re.sub(r"\s*\(ilova\)$", "", (name or "").strip()) or "Noma'lum"
         return acc.setdefault(
             key,
             {"name": key, "nakladnoy_count": 0, "nakladnoy_total": 0.0, "cash_count": 0, "cash_in": 0.0, "cash_out": 0.0},
