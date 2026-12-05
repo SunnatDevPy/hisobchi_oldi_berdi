@@ -3606,6 +3606,34 @@ class NakladnoyListCard extends StatelessWidget {
                                     crossAxisAlignment:
                                         WrapCrossAlignment.center,
                                     children: [
+                                      if (item.isOldDebtPayment)
+                                        Builder(builder: (context) {
+                                          final (oFg, oBg, _) =
+                                              AppTokens.semanticSurface(
+                                                  context, AppTokens.debtAmber);
+                                          final od = DateTime.tryParse(
+                                              item.originDate!);
+                                          final label = od == null
+                                              ? item.originDate!
+                                              : '${od.day.toString().padLeft(2, '0')}.${od.month.toString().padLeft(2, '0')}';
+                                          return Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 7, vertical: 1),
+                                            decoration: BoxDecoration(
+                                              color: oBg,
+                                              borderRadius:
+                                                  BorderRadius.circular(99),
+                                            ),
+                                            child: Text(
+                                              '$label qarzi',
+                                              style: TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w800,
+                                                color: oFg,
+                                              ),
+                                            ),
+                                          );
+                                        }),
                                       Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [

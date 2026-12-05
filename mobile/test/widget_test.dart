@@ -9,6 +9,7 @@ import 'package:hisobchi_app/custom_camera.dart';
 import 'package:hisobchi_app/main.dart';
 import 'package:hisobchi_app/offline_sync.dart';
 import 'package:hisobchi_app/security.dart';
+import 'package:hisobchi_app/shift_breakdown.dart';
 import 'package:hisobchi_app/theme.dart';
 import 'package:hisobchi_app/widgets.dart';
 import 'package:hisobchi_app/widgets_3d.dart';
@@ -2190,5 +2191,143 @@ void main() {
     expect(summary.totalKassaSpent, equals(400000));
     expect(summary.totalKassaDebtOutstanding, equals(400000));
     expect(summary.expectedCash, equals(1000000));
+  });
+
+  group('Shift payment breakdown', () {
+    Map<String, dynamic> statusJson() => {
+          'session_id': 7,
+          'report_date': '2026-11-21',
+          'session_status': 'open',
+          'opening_balance': 1000000,
+          'main_cash_in': 5000000,
+          'kassa_debt_today': 0,
+          'kassa_repay_today': 0,
+          'expense_today': 50000,
+          'total_available_inflow': 6000000,
+          'total_nakladnoy_spent': 2200000,
+          'total_card_spent': 700000,
+          'total_transfer_spent': 0,
+          'total_debt_nakladnoy': 250000,
+          'expected_cash': 3750000,
+          'total_kassa_debt_outstanding': 0,
+          'all_unpaid_debt_count': 2,
+          'all_unpaid_debt_total': 1750000,
+          'group_info': const <String, dynamic>{},
+          'cash_transactions': const [],
+          'nakladnoys': [
+            {
+              'id': 11, 'session_id': 7, 'display_num': '#11 / 1',
+              'supplier_name': 'NAFIS', 'amount': 1000000,
+              'payment_method': 'cash', 'is_debt': false, 'note': '',
+              'has_photo': false, 'in_group': true, 'created_at': '2026-11-20 10:00',
+              'time_hm': '10:00', 'origin_date': '2026-11-20',
+            },
+            {
+              'id': 15, 'session_id': 7, 'display_num': '#15 / 2',
+              'supplier_name': 'OMBOR', 'amount': 400000,
+              'payment_method': 'cash', 'is_debt': false, 'note': '',
+              'has_photo': false, 'in_group': true, 'created_at': '2026-11-21 12:00',
+              'time_hm': '12:00',
+            },
+          ],
+          'payment_breakdown': {
+            'today_cash': {'count': 1, 'total': 400000},
+            'today_noncash': {'count': 0, 'total': 0},
+            'old_debts': {
+              'count': 2, 'total': 2500000, 'cash_total': 1800000,
+              'noncash_total': 700000,
+              'groups': [
+                {
+                  'date': '2026-11-20', 'count': 1, 'total': 1000000, 'cash_total': 1000000,
+                  'items': [
+                    {'id': 11, 'supplier': 'NAFIS', 'amount': 1000000, 'method': 'cash', 'partial': false},
+                  ],
+                },
+                {
+                  'date': '2026-11-15', 'count': 1, 'total': 1500000, 'cash_total': 800000,
+                  'items': [
+                    {'id': 9, 'supplier': 'QASSOB', 'amount': 800000, 'method': 'cash', 'partial': true},
+                  ],
+                },
+              ],
+            },
+            'new_debts': {'count': 1, 'total': 250000},
+            'expense': 50000,
+            'cash_out_total': 2250000,
+          },
+        };
+
+    test('parses breakdown and old-debt origin', () {
+      final s = StatusSummary.fromJson(statusJson());
+      final b = s.paymentBreakdown!;
+      expect(b.oldDebtGroups.length, 2);
+      expect(b.oldDebtCashTotal, 1800000);
+      expect(b.cashOutTotal, 2250000);
+      expect(s.nakladnoys.first.isOldDebtPayment, isTrue);
+      expect(s.nakladnoys.last.isOldDebtPayment, isFalse);
+      expect(shortDayLabel('2026-11-20', reportDate: '2026-11-21'), '20.11 (kecha)');
+      expect(StatusSummary.fromJson({...statusJson(), 'payment_breakdown': {}})
+          .paymentBreakdown, isNull);
+    });
+
+    testWidgets('Hisoblash sheet sums tapped rows across tabs', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final api = HisobchiApiClient(
+        baseUrl: 'https://hisobchi.domen.uz',
+        accessToken: 'test-token',
+        httpClient: MockClient((req) async => http.Response(
+              jsonEncode({
+                'items': [
+                  {
+                    'id': 30, 'session_id': 5, 'display_num': '#30',
+                    'supplier_name': 'ACTIVE', 'amount': 540000,
+                    'payment_method': 'cash', 'is_debt': true, 'note': '',
+                    'has_photo': false, 'in_group': true,
+                    'created_at': '2026-11-19 09:00', 'time_hm': '09:00',
+                    'report_date': '2026-11-19',
+                  },
+                ],
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+      final s = StatusSummary.fromJson(statusJson());
+      await tester.pumpWidget(MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: Scaffold(body: SelectionSumSheet(summary: s, api: api)),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Hech narsa tanlanmagan'), findsOneWidget);
+      await tester.tap(find.text('NAFIS'));
+      await tester.tap(find.text('OMBOR'));
+      await tester.pump();
+      expect(find.text('1 400 000'), findsOneWidget);
+      expect(find.text('2 ta tanlandi'), findsOneWidget);
+      await tester.tap(find.textContaining('Qarzlar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ACTIVE'));
+      await tester.pump();
+      expect(find.text('1 940 000'), findsOneWidget);
+      expect(find.text('Qarz: 540 000'), findsOneWidget);
+    });
+
+    testWidgets('card shows formula and expands a day group', (tester) async {
+      final s = StatusSummary.fromJson(statusJson());
+      await tester.pumpWidget(MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: Scaffold(
+          body: SingleChildScrollView(child: PaymentBreakdownCard(summary: s)),
+        ),
+      ));
+      expect(find.text('Pul qayerga ketdi'), findsOneWidget);
+      expect(find.text('2 250 000'), findsOneWidget);
+      expect(find.text('3 750 000'), findsOneWidget);
+      expect(find.textContaining('20.11 (kecha) nakladnoylari'), findsOneWidget);
+      expect(find.textContaining('QASSOB'), findsNothing);
+      await tester.tap(find.textContaining('15.11 nakladnoylari'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('QASSOB · #9 (qisman)'), findsOneWidget);
+    });
   });
 }

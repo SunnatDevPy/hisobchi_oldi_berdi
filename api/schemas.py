@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -82,6 +82,7 @@ class NakladnoyOut(BaseModel):
     time_hm: str
     report_date: Optional[str] = None
     session_status: str = "open"
+    origin_date: Optional[str] = None
 
 
 class NakladnoyUpdateRequest(BaseModel):
@@ -121,6 +122,7 @@ class StatusSummaryResponse(BaseModel):
     group_info: GroupConfigInfo
     cash_transactions: List[CashTxOut]
     nakladnoys: List[NakladnoyOut]
+    payment_breakdown: Dict[str, Any] = Field(default_factory=dict)
 
 
 class DayCloseRequest(BaseModel):

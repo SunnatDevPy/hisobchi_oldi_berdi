@@ -7,6 +7,7 @@ import html
 import io
 import logging
 import re
+from datetime import datetime
 from typing import Optional
 
 from aiogram import F, Router
@@ -97,6 +98,57 @@ async def _safe_edit_text(message: Message, text: str, reply_markup=None) -> Non
             logger.debug("edit_text fallback: %s", exc)
 
 
+def _short_day(iso_date: str, report_date: str = "") -> str:
+    """'2026-12-04' -> '04.12' (+ ' kecha' when it is the day before report_date)."""
+    try:
+        d = datetime.strptime(iso_date, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return iso_date or "?"
+    label = d.strftime("%d.%m")
+    try:
+        if report_date and (datetime.strptime(report_date, "%Y-%m-%d") - d).days == 1:
+            label += " kecha"
+    except ValueError:
+        pass
+    return label
+
+
+def render_payment_breakdown_lines(summary: SessionSummary) -> list[str]:
+    """Exact split of cash given out: today's nakladnoys vs. older days' debts (grouped by origin day)."""
+    b = getattr(summary, "payment_breakdown", None) or {}
+    if not b:
+        return []
+    rd = summary.session.report_date
+    old = b.get("old_debts") or {}
+    tc = b.get("today_cash") or {}
+    lines = [
+        "🧮 <b>Berilgan naqd pul taqsimoti:</b>",
+        f"• Bugungi nakladnoylar: {tc.get('count', 0)} ta — <b>{format_uzs(tc.get('total', 0))}</b>",
+    ]
+    if old.get("count"):
+        lines.append(
+            f"• Eski qarzlar to'landi: {old.get('count', 0)} ta — <b>{format_uzs(old.get('cash_total', 0))}</b>"
+            + (
+                f" <i>(+{format_uzs(old.get('noncash_total', 0))} naqdsiz)</i>"
+                if old.get("noncash_total")
+                else ""
+            )
+        )
+        for g in old.get("groups") or []:
+            lines.append(
+                f"   ◦ {_short_day(g['date'], rd)} nakladnoylari: {g['count']} ta — {format_uzs(g['total'])}"
+            )
+    if b.get("expense"):
+        lines.append(f"• Xarajat: <b>{format_uzs(b['expense'])}</b>")
+    lines.append(f"• Jami berildi (naqd): <b>{format_uzs(b.get('cash_out_total', 0))}</b>")
+    nd = b.get("new_debts") or {}
+    if nd.get("count"):
+        lines.append(
+            f"• Bugun qarzga qoldi: {nd['count']} ta — <b>{format_uzs(nd.get('total', 0))}</b>"
+        )
+    return lines
+
+
 def render_status_text(summary: SessionSummary) -> str:
     """Format full live daily cash, kassa movements, nakladnoy list with times, and statistics."""
     lines = [
@@ -141,9 +193,12 @@ def render_status_text(summary: SessionSummary) -> str:
         for idx, n in enumerate(summary.confirmed_nakladnoys, start=1):
             tm = format_local_dt(n.created_at, "%H:%M")
             where = "" if n.group_message_id else " 💾"
+            origin = (getattr(summary, "payment_origin", None) or {}).get(int(n.id))
+            old_tag = f" <i>[{_short_day(origin, summary.session.report_date)} qarzi]</i>" if origin else ""
             lines.append(
-                f"{idx}) {html.escape(n.supplier_name)} — <b>{format_uzs(n.amount)}</b> <i>({tm})</i>{where}"
+                f"{idx}) {html.escape(n.supplier_name)} — <b>{format_uzs(n.amount)}</b> <i>({tm})</i>{old_tag}{where}"
             )
+        lines.extend(render_payment_breakdown_lines(summary))
 
     if summary.noncash_nakladnoys:
         lines.append("-------------------------------")
@@ -2811,6 +2866,10 @@ async def cb_close_day_confirm(cb: CallbackQuery) -> None:
         f"⚖️ {diff_line}\n"
         "==============================="
     )
+
+    breakdown_lines = render_payment_breakdown_lines(closed)
+    if breakdown_lines:
+        summary_msg += "\n" + "\n".join(breakdown_lines) + "\n==============================="
 
     if kassa_group:
         try:

@@ -221,6 +221,7 @@ def _serialize_nakladnoy(
     session_seq: Optional[int] = None,
     report_date: Optional[str] = None,
     session_status: str = "open",
+    origin_date: Optional[str] = None,
 ) -> NakladnoyOut:
     pm = normalize_payment_method(getattr(n, "payment_method", "cash"))
     has_ph = bool(n.photo_file_id) or has_local_photo(int(n.id))
@@ -245,6 +246,7 @@ def _serialize_nakladnoy(
         time_hm=format_local_dt(n.created_at, "%H:%M"),
         report_date=report_date,
         session_status=session_status,
+        origin_date=origin_date,
     )
 
 
@@ -652,6 +654,7 @@ def create_api_app() -> FastAPI:
                 session_seq=idx,
                 report_date=effective_tx_local_date(n.paid_at or n.created_at, summary.session),
                 session_status=summary.session.status,
+                origin_date=summary.payment_origin.get(int(n.id)),
             )
             for idx, n in enumerate(all_naks, start=1)
         ]
@@ -690,6 +693,7 @@ def create_api_app() -> FastAPI:
             group_info=grp_info,
             cash_transactions=cash_outs,
             nakladnoys=nak_outs,
+            payment_breakdown=summary.payment_breakdown,
         )
 
     @app.post("/cash", response_model=CashTxOut)
@@ -1971,6 +1975,7 @@ def create_api_app() -> FastAPI:
                 session_seq=idx,
                 report_date=effective_tx_local_date(n.paid_at or n.created_at, summary.session),
                 session_status=summary.session.status,
+                origin_date=summary.payment_origin.get(int(n.id)),
             )
             for idx, n in enumerate(all_naks, start=1)
         ]
@@ -2008,6 +2013,7 @@ def create_api_app() -> FastAPI:
             group_info=grp_info,
             cash_transactions=cash_outs,
             nakladnoys=nak_outs,
+            payment_breakdown=summary.payment_breakdown,
         )
 
     @app.post("/history/sessions/{session_id}/reopen")

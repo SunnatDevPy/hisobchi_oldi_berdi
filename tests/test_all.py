@@ -4726,3 +4726,65 @@ def test_anonymous_admin_cannot_hijack_unbound_group(tmp_path: Path) -> None:
             clear_role_cache()
 
     asyncio.run(_run_with_db(tmp_path, scenario))
+
+
+def test_payment_breakdown_splits_old_debts_by_origin_day(tmp_path: Path) -> None:
+    """Shift stats must say exactly how much cash went to today's nakladnoys vs. each older day's debts."""
+    from bot.handlers.wallet_nakladnoy import render_status_text
+    from database.crud import mark_nakladnoy_as_paid
+
+    async def debt(db, sess_id: int, name: str, amount: float) -> int:
+        p = await create_pending_nakladnoy(db, name, amount, session_id=sess_id)
+        await confirm_nakladnoy(db, p.id, is_debt=True)
+        return p.id
+
+    async def scenario(db: AsyncSession) -> None:
+        s19 = await get_or_create_open_session(db, report_date="2026-11-19")
+        d = await debt(db, s19.id, "DILSHOD", 300_000)
+        await close_cash_session(db, s19.id, actual_counted_cash=0)
+
+        s20 = await get_or_create_open_session(db, report_date="2026-11-20")
+        a = await debt(db, s20.id, "NAFIS", 1_000_000)
+        b = await debt(db, s20.id, "QASSOB", 2_000_000)
+        c = await debt(db, s20.id, "LURPAK", 700_000)
+        await close_cash_session(db, s20.id, actual_counted_cash=0)
+
+        s21 = await get_or_create_open_session(db, report_date="2026-11-21")
+        await add_cash_transaction(db, 5_000_000, source_type="main", session_id=s21.id)
+        await add_cash_transaction(db, 50_000, source_type="expense", session_id=s21.id)
+        e = await create_pending_nakladnoy(db, "OMBOR", 400_000, session_id=s21.id)
+        await confirm_nakladnoy(db, e.id)
+        await debt(db, s21.id, "ACTIVE", 250_000)
+
+        await mark_nakladnoy_as_paid(db, a)
+        await mark_nakladnoy_as_paid(db, b, partial_amount=500_000)
+        await mark_nakladnoy_as_paid(db, c, payment_method="card")
+        await mark_nakladnoy_as_paid(db, d)
+
+        s = await compute_session_summary(db, s21.id)
+        bd = s.payment_breakdown
+        assert bd["today_cash"] == {"count": 1, "total": 400_000}
+        old = bd["old_debts"]
+        assert old["count"] == 4
+        assert old["cash_total"] == 1_800_000
+        assert old["noncash_total"] == 700_000
+        assert [g["date"] for g in old["groups"]] == ["2026-11-20", "2026-11-19"]
+        g20, g19 = old["groups"]
+        assert (g20["count"], g20["total"], g20["cash_total"]) == (3, 2_200_000, 1_500_000)
+        assert (g19["count"], g19["total"]) == (1, 300_000)
+        assert any(it["partial"] for it in g20["items"])
+        assert bd["new_debts"] == {"count": 1, "total": 250_000}
+        assert bd["expense"] == 50_000
+        assert bd["cash_out_total"] == 2_250_000
+        # Exact identity the cashier checks by hand: inflow - cash given == cash that must remain.
+        assert s.total_available_inflow - bd["cash_out_total"] == s.expected_cash
+        assert s.payment_origin[a] == "2026-11-20"
+        assert s.payment_origin[d] == "2026-11-19"
+        assert e.id not in s.payment_origin
+
+        text = render_status_text(s)
+        assert "Eski qarzlar to'landi" in text
+        assert "20.11 kecha nakladnoylari: 3 ta" in text
+        assert "[20.11 kecha qarzi]" in text
+
+    asyncio.run(_run_with_db(tmp_path, scenario))

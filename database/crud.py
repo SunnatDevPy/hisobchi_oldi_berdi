@@ -95,6 +95,98 @@ class SessionSummary:
     expense_today: float = 0.0
     main_return_today: float = 0.0
     reconciliations: List[CashReconciliation] = field(default_factory=list)
+    # Where today's money went, split by the nakladnoy's ORIGINAL day (see build_payment_breakdown).
+    payment_breakdown: dict = field(default_factory=dict)
+    # {payment_id: origin report_date} for paid nakladnoys that came from an earlier day's debt.
+    payment_origin: Dict[int, str] = field(default_factory=dict)
+
+
+_DEBT_PAID_TAG_RE = re.compile(r"Qarz \((\d{4}-\d{2}-\d{2})\) to'landi")
+_PARTIAL_PAY_RE = re.compile(r"Qisman to'lov \(#(\d+) qarzidan\)")
+
+
+def _nakladnoy_origin_date(
+    n: NakladnoyPayment, report_date: str, parent_dates: Dict[int, str]
+) -> str:
+    """Return the report_date of the day this nakladnoy (debt) was originally received."""
+    note = n.note or ""
+    m = _DEBT_PAID_TAG_RE.search(note)
+    if m:
+        return m.group(1)
+    m = _PARTIAL_PAY_RE.search(note)
+    if m and int(m.group(1)) in parent_dates:
+        return parent_dates[int(m.group(1))]
+    return report_date
+
+
+def build_payment_breakdown(
+    report_date: str,
+    cash_naks: List[NakladnoyPayment],
+    noncash_naks: List[NakladnoyPayment],
+    debt_naks: List[NakladnoyPayment],
+    expense_today: float,
+    parent_dates: Optional[Dict[int, str]] = None,
+) -> Tuple[dict, Dict[int, str]]:
+    """Split a session's payments into today's nakladnoys vs. earlier days' debts paid today.
+
+    Cash identity kept exact: today_cash.total + old_debts.cash_total + expense == total cash given.
+    Returns ``(breakdown, origin_map)`` where origin_map lists only old-debt payment ids.
+    """
+    parent_dates = parent_dates or {}
+    origin_map: Dict[int, str] = {}
+    today_cash = {"count": 0, "total": 0.0}
+    today_noncash = {"count": 0, "total": 0.0}
+    groups: Dict[str, dict] = {}
+    old_cash_total = old_noncash_total = 0.0
+
+    for n, is_cash in [(x, True) for x in cash_naks] + [(x, False) for x in noncash_naks]:
+        origin = _nakladnoy_origin_date(n, report_date, parent_dates)
+        amt = float(n.amount or 0)
+        if origin < report_date:
+            origin_map[int(n.id)] = origin
+            g = groups.setdefault(
+                origin, {"date": origin, "count": 0, "total": 0.0, "cash_total": 0.0, "items": []}
+            )
+            g["count"] += 1
+            g["total"] += amt
+            if is_cash:
+                g["cash_total"] += amt
+                old_cash_total += amt
+            else:
+                old_noncash_total += amt
+            g["items"].append(
+                {
+                    "id": int(n.id),
+                    "supplier": n.supplier_name,
+                    "amount": amt,
+                    "method": normalize_payment_method(getattr(n, "payment_method", "cash")),
+                    "partial": bool(_PARTIAL_PAY_RE.search(n.note or "")),
+                }
+            )
+        else:
+            bucket = today_cash if is_cash else today_noncash
+            bucket["count"] += 1
+            bucket["total"] += amt
+
+    old_groups = sorted(groups.values(), key=lambda g: g["date"], reverse=True)
+    old_count = sum(g["count"] for g in old_groups)
+    new_debt_total = sum(float(n.amount or 0) for n in debt_naks)
+    cash_out_total = today_cash["total"] + old_cash_total + float(expense_today or 0)
+    breakdown = {
+        "today_cash": today_cash,
+        "today_noncash": today_noncash,
+        "old_debts": {
+            "count": old_count,
+            "total": old_cash_total + old_noncash_total,
+            "cash_total": old_cash_total,
+            "noncash_total": old_noncash_total,
+            "groups": old_groups,
+        },
+        "new_debts": {"count": len(debt_naks), "total": new_debt_total},
+        "expense": float(expense_today or 0),
+        "cash_out_total": cash_out_total,
+    }
+    return breakdown, origin_map
 
 
 # ---------------------------------------------------------------------------
@@ -528,6 +620,30 @@ async def compute_session_summary(
         ).all()
     )
 
+    parent_ids = {
+        int(m.group(1))
+        for n in [*nakladnoys, *noncash_nakladnoys]
+        if (m := _PARTIAL_PAY_RE.search(n.note or ""))
+    }
+    parent_dates: Dict[int, str] = {}
+    if parent_ids:
+        rows = (
+            await db.execute(
+                select(NakladnoyPayment.id, DailyCashSession.report_date)
+                .join(DailyCashSession, DailyCashSession.id == NakladnoyPayment.session_id)
+                .where(NakladnoyPayment.id.in_(parent_ids))
+            )
+        ).all()
+        parent_dates = {int(pid): rd for pid, rd in rows}
+    breakdown, origin_map = build_payment_breakdown(
+        sess.report_date,
+        nakladnoys,
+        noncash_nakladnoys,
+        debt_nakladnoys,
+        expense_today,
+        parent_dates,
+    )
+
     return SessionSummary(
         session=sess,
         opening_balance=opening,
@@ -551,6 +667,8 @@ async def compute_session_summary(
         expense_today=expense_today,
         main_return_today=main_return_today,
         reconciliations=recs,
+        payment_breakdown=breakdown,
+        payment_origin=origin_map,
     )
 
 

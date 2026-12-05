@@ -87,7 +87,11 @@ class NakladnoyItem {
   final String? reportDate;
   final String sessionStatus;
 
+  /// Report date (YYYY-MM-DD) of the earlier day this paid nakladnoy's debt came from; null for today's.
+  final String? originDate;
+
   bool get isClosedSession => sessionStatus == 'closed';
+  bool get isOldDebtPayment => originDate != null && originDate!.isNotEmpty;
 
   const NakladnoyItem({
     required this.id,
@@ -108,6 +112,7 @@ class NakladnoyItem {
     required this.timeHm,
     this.reportDate,
     this.sessionStatus = 'open',
+    this.originDate,
   });
 
   factory NakladnoyItem.fromJson(Map<String, dynamic> j) => NakladnoyItem(
@@ -129,7 +134,124 @@ class NakladnoyItem {
         timeHm: (j['time_hm'] ?? '').toString(),
         reportDate: j['report_date']?.toString(),
         sessionStatus: (j['session_status'] ?? 'open').toString(),
+        originDate: j['origin_date']?.toString(),
       );
+}
+
+/// One earlier day whose debts were paid in this shift.
+class OldDebtDayGroup {
+  final String date; // YYYY-MM-DD of the original nakladnoy day
+  final int count;
+  final double total;
+  final double cashTotal;
+  final List<OldDebtPaidItem> items;
+
+  const OldDebtDayGroup({
+    required this.date,
+    required this.count,
+    required this.total,
+    required this.cashTotal,
+    required this.items,
+  });
+
+  factory OldDebtDayGroup.fromJson(Map<String, dynamic> j) => OldDebtDayGroup(
+        date: (j['date'] ?? '').toString(),
+        count: ((j['count'] as num?) ?? 0).toInt(),
+        total: ((j['total'] as num?) ?? 0).toDouble(),
+        cashTotal: ((j['cash_total'] as num?) ?? 0).toDouble(),
+        items: ((j['items'] as List?) ?? const [])
+            .map((e) => OldDebtPaidItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+class OldDebtPaidItem {
+  final int id;
+  final String supplier;
+  final double amount;
+  final String method;
+  final bool partial;
+
+  const OldDebtPaidItem({
+    required this.id,
+    required this.supplier,
+    required this.amount,
+    required this.method,
+    required this.partial,
+  });
+
+  factory OldDebtPaidItem.fromJson(Map<String, dynamic> j) => OldDebtPaidItem(
+        id: ((j['id'] as num?) ?? 0).toInt(),
+        supplier: (j['supplier'] ?? '').toString(),
+        amount: ((j['amount'] as num?) ?? 0).toDouble(),
+        method: (j['method'] ?? 'cash').toString(),
+        partial: j['partial'] == true,
+      );
+}
+
+/// Where the shift's money went: today's nakladnoys vs. earlier days' debts (by origin day).
+class PaymentBreakdown {
+  final int todayCashCount;
+  final double todayCashTotal;
+  final int todayNoncashCount;
+  final double todayNoncashTotal;
+  final int oldDebtCount;
+  final double oldDebtCashTotal;
+  final double oldDebtNoncashTotal;
+  final List<OldDebtDayGroup> oldDebtGroups;
+  final int newDebtCount;
+  final double newDebtTotal;
+  final double expense;
+  final double cashOutTotal;
+
+  const PaymentBreakdown({
+    this.todayCashCount = 0,
+    this.todayCashTotal = 0,
+    this.todayNoncashCount = 0,
+    this.todayNoncashTotal = 0,
+    this.oldDebtCount = 0,
+    this.oldDebtCashTotal = 0,
+    this.oldDebtNoncashTotal = 0,
+    this.oldDebtGroups = const [],
+    this.newDebtCount = 0,
+    this.newDebtTotal = 0,
+    this.expense = 0,
+    this.cashOutTotal = 0,
+  });
+
+  bool get isEmpty =>
+      todayCashCount == 0 &&
+      oldDebtCount == 0 &&
+      newDebtCount == 0 &&
+      expense == 0 &&
+      todayNoncashCount == 0;
+
+  static PaymentBreakdown? tryParse(Object? raw) {
+    if (raw is! Map<String, dynamic> || raw.isEmpty) return null;
+    Map<String, dynamic> m(String k) =>
+        (raw[k] as Map<String, dynamic>?) ?? const {};
+    double d(Map<String, dynamic> x, String k) =>
+        ((x[k] as num?) ?? 0).toDouble();
+    int i(Map<String, dynamic> x, String k) => ((x[k] as num?) ?? 0).toInt();
+    final tc = m('today_cash'), tn = m('today_noncash');
+    final old = m('old_debts'), nd = m('new_debts');
+    return PaymentBreakdown(
+      todayCashCount: i(tc, 'count'),
+      todayCashTotal: d(tc, 'total'),
+      todayNoncashCount: i(tn, 'count'),
+      todayNoncashTotal: d(tn, 'total'),
+      oldDebtCount: i(old, 'count'),
+      oldDebtCashTotal: d(old, 'cash_total'),
+      oldDebtNoncashTotal: d(old, 'noncash_total'),
+      oldDebtGroups: ((old['groups'] as List?) ?? const [])
+          .map((e) => OldDebtDayGroup.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      newDebtCount: i(nd, 'count'),
+      newDebtTotal: d(nd, 'total'),
+      expense: d(raw, 'expense'),
+      cashOutTotal: d(raw, 'cash_out_total'),
+    );
+  }
 }
 
 String formatSessionTimeSpan({
@@ -186,6 +308,7 @@ class StatusSummary {
   final GroupInfo groupInfo;
   final List<CashTxItem> cashTransactions;
   final List<NakladnoyItem> nakladnoys;
+  final PaymentBreakdown? paymentBreakdown;
 
   String get timeSpanLabel => formatSessionTimeSpan(
         reportDate: reportDate,
@@ -219,6 +342,7 @@ class StatusSummary {
     required this.groupInfo,
     required this.cashTransactions,
     required this.nakladnoys,
+    this.paymentBreakdown,
   });
 
   factory StatusSummary.fromJson(Map<String, dynamic> j) => StatusSummary(
@@ -252,6 +376,7 @@ class StatusSummary {
         nakladnoys: ((j['nakladnoys'] as List?) ?? const [])
             .map((e) => NakladnoyItem.fromJson(e as Map<String, dynamic>))
             .toList(),
+        paymentBreakdown: PaymentBreakdown.tryParse(j['payment_breakdown']),
       );
 }
 

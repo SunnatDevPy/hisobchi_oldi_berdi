@@ -13,6 +13,7 @@ import 'custom_camera.dart';
 import 'offline_sync.dart';
 import 'platform_bridge.dart';
 import 'security.dart';
+import 'shift_breakdown.dart';
 import 'theme.dart';
 import 'version.dart';
 import 'widgets.dart';
@@ -3578,6 +3579,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                   onTap: _openHistorySessionsSheet,
                 ),
               ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildDashboardQuickPill(
+                  icon: Icons.calculate_rounded,
+                  asset3d: Figma3DIcons.money,
+                  label: 'Hisoblash',
+                  accent: AppTokens.cardBlue,
+                  onTap: () => showSelectionSumSheet(
+                    context,
+                    summary: s,
+                    api: widget.api,
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 14),
@@ -4183,6 +4198,17 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                             ],
                           ),
                         ),
+                        if (_summary != null)
+                          IconButton.filledTonal(
+                            tooltip: 'Hisoblash',
+                            icon: const Icon(Icons.calculate_rounded),
+                            onPressed: () => showSelectionSumSheet(
+                              context,
+                              summary: _summary!,
+                              api: widget.api,
+                              initial: CalcSource.debts,
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -4829,6 +4855,19 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
         mainTabScrollBottomPadding(context, hasFab: false),
       ),
       children: [
+        // 0. PUL QAYERGA KETDI: kirim − berilgan naqd = qo'lda qolishi kerak
+        if (widget.summary.paymentBreakdown != null) ...[
+          PaymentBreakdownCard(
+            summary: widget.summary,
+            onOpenCalculator: () => showSelectionSumSheet(
+              context,
+              summary: widget.summary,
+              api: widget.api,
+              initial: CalcSource.given,
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         // 1. SMENA YOPISH CARD
         Card(
           child: Padding(
