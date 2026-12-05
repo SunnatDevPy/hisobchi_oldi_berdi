@@ -4692,3 +4692,37 @@ def test_cleanup_old_local_photos_keeps_unbacked_and_recent(tmp_path, monkeypatc
             await eng.dispose()
 
     asyncio.run(scenario())
+
+
+def test_anonymous_admin_cannot_hijack_unbound_group(tmp_path: Path) -> None:
+    """GroupAnonymousBot is shared by all Telegram groups: it may only rebind already-bound chats."""
+    from bot.auth import ANONYMOUS_ADMIN_BOT_ID, ROLE_ADMIN, ROLE_KASSIR, clear_role_cache, set_cached_role
+    from bot.handlers.settings_groups import is_group_bind_allowed
+
+    trusted_chat = -1001111111111
+    stranger_chat = -1009999999999
+
+    async def scenario(db: AsyncSession) -> None:
+        clear_role_cache()
+        try:
+            set_cached_role(501, ROLE_ADMIN)
+            set_cached_role(502, ROLE_KASSIR)
+
+            # Nothing bound yet: anonymous admin of any group is rejected.
+            assert not await is_group_bind_allowed(db, ANONYMOUS_ADMIN_BOT_ID, trusted_chat)
+
+            await set_group_config(db, role="kassa", chat_id=trusted_chat, title="Kassa")
+
+            # Anonymous admin inside our own bound group is trusted, but not in a stranger's group.
+            assert await is_group_bind_allowed(db, ANONYMOUS_ADMIN_BOT_ID, trusted_chat)
+            assert not await is_group_bind_allowed(db, ANONYMOUS_ADMIN_BOT_ID, stranger_chat)
+
+            # Real users: only admins may bind, anywhere.
+            assert await is_group_bind_allowed(db, 501, stranger_chat)
+            assert not await is_group_bind_allowed(db, 502, stranger_chat)
+            assert not await is_group_bind_allowed(db, 777, stranger_chat)
+            assert not await is_group_bind_allowed(db, None, trusted_chat)
+        finally:
+            clear_role_cache()
+
+    asyncio.run(_run_with_db(tmp_path, scenario))

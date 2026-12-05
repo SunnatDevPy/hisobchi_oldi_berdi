@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from datetime import datetime, timedelta
 import html
 import logging
@@ -318,19 +319,53 @@ async def cb_more_settings(cb: CallbackQuery, state: FSMContext) -> None:
 # ---------------------------------------------------------------------------
 
 
+ANON_BIND_HINT = (
+    "⚠️ Anonim admin sifatida yangi guruhni ulab bo'lmaydi.\n"
+    "Guruhda anonim rejimni vaqtincha o'chiring yoki botga shaxsiy chatda "
+    "<b>⚙️ Sozlamalar -> 🔗 Guruhlarni sozlash</b> orqali ulang."
+)
+
+
+async def is_group_bind_allowed(db, user_id: int | None, chat_id: int) -> bool:
+    """Decide whether ``user_id`` may bind ``chat_id`` as a report group.
+
+    Real Telegram users must hold the admin role. The anonymous group admin
+    (GroupAnonymousBot) is shared by every group on Telegram, so it is only
+    trusted inside a chat that is already bound as one of our report groups;
+    otherwise anyone could hijack report delivery into their own group.
+    """
+    if not user_id:
+        return False
+    if user_id == ANONYMOUS_ADMIN_BOT_ID:
+        groups = await get_all_group_configs(db)
+        return any(cfg.chat_id == chat_id for cfg in groups.values())
+    return is_admin_role(user_id)
+
+
+async def _check_group_bind(message: Message) -> bool:
+    """True if the sender may bind this group; hints anonymous admins in unbound chats."""
+    user_id = message.from_user.id if message.from_user else None
+    async with async_session_maker() as db:
+        allowed = await is_group_bind_allowed(db, user_id, message.chat.id)
+    if not allowed and user_id == ANONYMOUS_ADMIN_BOT_ID:
+        logger.warning("Rejected anonymous-admin group bind in unbound chat %s", message.chat.id)
+        with suppress(Exception):
+            await message.answer(ANON_BIND_HINT, parse_mode="HTML")
+    return allowed
+
+
 async def _bind_group_command(message: Message, role: str) -> None:
-    if not is_admin_role(
-        message.from_user.id if message.from_user else None,
-        allow_group_anon=(message.chat.type != "private"),
-    ):
-        return
     if message.chat.type == "private":
+        if not is_admin_role(message.from_user.id if message.from_user else None):
+            return
         await message.answer(
             f"ℹ️ <b>{ROLE_TITLES[role]}</b> ni ulash uchun botni kerakli Telegram guruhiga qo'shing "
             f"va o'sha guruh ichida <code>/set_{role}_group</code> buyrug'ini yuboring.\n\n"
             "Yoki <b>⚙️ Boshqa -> ⚙️ Sozlamalar -> 🔗 Guruhlarni sozlash</b> orqali guruh ID sini kiriting.",
             parse_mode="HTML",
         )
+        return
+    if not await _check_group_bind(message):
         return
 
     title = message.chat.title or f"Group {message.chat.id}"
@@ -370,11 +405,10 @@ async def cmd_group_id(message: Message) -> None:
 async def cmd_start_group_bind(message: Message, command: CommandObject) -> None:
     """Auto-bind group when bot is added via Telegram startgroup=<role>&admin=... deep link."""
     user_id = message.from_user.id if message.from_user else None
-    if not is_admin_role(user_id, allow_group_anon=True):
-        return
-
     role = DEEP_LINK_ROLE_MAP.get((command.args or "").strip())
     if not role:
+        return
+    if not await _check_group_bind(message):
         return
 
     title = message.chat.title or f"Group {message.chat.id}"
