@@ -14,6 +14,7 @@ import 'offline_sync.dart';
 import 'platform_bridge.dart';
 import 'security.dart';
 import 'shift_breakdown.dart';
+import 'staff_report.dart';
 import 'theme.dart';
 import 'version.dart';
 import 'widgets.dart';
@@ -4868,6 +4869,10 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
           ),
           const SizedBox(height: 12),
         ],
+        if (widget.api.isAdmin) ...[
+          StaffReportEntryCard(api: widget.api),
+          const SizedBox(height: 12),
+        ],
         // 1. SMENA YOPISH CARD
         Card(
           child: Padding(
@@ -8500,6 +8505,15 @@ class _NakladnoyDetailSheetState extends State<NakladnoyDetailSheet> {
                         if (_cur.note.isNotEmpty) ...[
                           const Divider(height: 10),
                           _readOnlyInfoRow('Izoh:', _cur.note),
+                        ],
+                        if (_cur.createdByName != null) ...[
+                          const Divider(height: 10),
+                          _readOnlyInfoRow('Yubordi:', _cur.createdByName!),
+                        ],
+                        if (_cur.paidByName != null && !_cur.isDebt) ...[
+                          const Divider(height: 10),
+                          _readOnlyInfoRow(
+                              "Qarzni to'ladi:", _cur.paidByName!),
                         ],
                         const Divider(height: 10),
                         _readOnlyInfoRow(

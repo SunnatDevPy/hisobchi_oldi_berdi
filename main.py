@@ -17,6 +17,7 @@ from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, MenuButton
 from bot.auth import refresh_role_cache
 from bot.handlers import get_main_router
 from bot.keyboards import get_webapp_url
+from bot.middlewares import StaffNameMiddleware
 from bot.storage import DatabaseFSMStorage
 from config import get_settings
 from database.session import async_session_maker, init_db
@@ -51,6 +52,7 @@ async def _register_bot_commands(bot: Bot) -> None:
         BotCommand(command="sverka", description="Oylik postavshiklar sverkasi"),
         BotCommand(command="kassa_sverka", description="Oraliq va asosiy kassa sverkalari"),
         BotCommand(command="stats", description="Haftalik / oylik statistika"),
+        BotCommand(command="hodimlar", description="Hodimlar hisoboti (kim nima qildi)"),
         BotCommand(command="audit", description="O'zgarishlar va AI sarfi"),
         BotCommand(command="roles", description="Foydalanuvchi rollari"),
         BotCommand(command="apk", description="Mobil ilova (APK) ulash"),
@@ -116,6 +118,9 @@ async def run_bot() -> None:
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
     dp = Dispatcher(storage=DatabaseFSMStorage(async_session_maker))
+    staff_mw = StaffNameMiddleware()
+    dp.message.outer_middleware(staff_mw)
+    dp.callback_query.outer_middleware(staff_mw)
     dp.include_router(get_main_router())
 
     from api.deps import set_bot

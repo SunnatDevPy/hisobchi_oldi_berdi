@@ -181,6 +181,9 @@ def render_status_text(summary: SessionSummary) -> str:
             tm = format_local_dt(tx.created_at, "%H:%M")
             sign = "-" if tx.source_type in ("main_return", "kassa_repay", "expense") else ""
             note_sfx = f" <i>({html.escape(tx.note[:28])})</i>" if tx.note else ""
+            who = (getattr(tx, "created_by_name", None) or "").strip()
+            if who:
+                note_sfx += f" — {html.escape(who[:24])}"
             lines.append(
                 f"  • <code>{tm}</code> {t_icons.get(tx.source_type, '💵')} {sign}{format_uzs(tx.amount)}{note_sfx}"
             )
@@ -295,6 +298,9 @@ def render_nakladnoy_group_caption(
     """Build caption/message sent to the Nakladnoy Telegram group, signed with who sent it."""
     name = (getattr(payment, "created_by_name", None) or "").strip()
     creator = f"\n👤 Yubordi: <b>{html.escape(name)}</b>" if name else ""
+    payer = (getattr(payment, "paid_by_name", None) or "").strip()
+    if payer and not getattr(payment, "is_debt", False) and payment.status != "deleted":
+        creator += f"\n💵 Qarzni to'ladi: <b>{html.escape(payer)}</b>"
     return _render_nakladnoy_caption_body(payment, tag, session_seq) + creator
 
 
@@ -666,7 +672,7 @@ async def process_cash_in_input(message: Message, state: FSMContext) -> None:
         return
 
     async with async_session_maker() as db:
-        await add_cash_transaction(db, amount=amount, source_type="main", note=note)
+        await add_cash_transaction(db, amount=amount, source_type="main", note=note, created_by=message.from_user.id if message.from_user else None, created_by_name=message.from_user.full_name if message.from_user else None)
         summary = await compute_session_summary(db)
 
     await state.clear()
@@ -768,7 +774,7 @@ async def process_kassa_debt_input(message: Message, state: FSMContext) -> None:
         return
 
     async with async_session_maker() as db:
-        await add_cash_transaction(db, amount=amount, source_type="kassa_debt", note=note)
+        await add_cash_transaction(db, amount=amount, source_type="kassa_debt", note=note, created_by=message.from_user.id if message.from_user else None, created_by_name=message.from_user.full_name if message.from_user else None)
         summary = await compute_session_summary(db)
 
     await state.clear()
@@ -806,7 +812,7 @@ async def process_kassa_repay_input(message: Message, state: FSMContext) -> None
         return
 
     async with async_session_maker() as db:
-        await add_cash_transaction(db, amount=amount, source_type="kassa_repay", note=note)
+        await add_cash_transaction(db, amount=amount, source_type="kassa_repay", note=note, created_by=message.from_user.id if message.from_user else None, created_by_name=message.from_user.full_name if message.from_user else None)
         summary = await compute_session_summary(db)
 
     await state.clear()
@@ -3166,7 +3172,7 @@ async def _handle_parsed_command(
             "expense": "Xarajat yozildi",
         }
         async with async_session_maker() as db:
-            await add_cash_transaction(db, amount=amount, source_type=src_map[intent], note=raw_note)
+            await add_cash_transaction(db, amount=amount, source_type=src_map[intent], note=raw_note, created_by=message.from_user.id if message.from_user else None, created_by_name=message.from_user.full_name if message.from_user else None)
             summary = await compute_session_summary(db)
         await message.answer(
             f"{voice_header}"

@@ -10,6 +10,7 @@ import 'package:hisobchi_app/main.dart';
 import 'package:hisobchi_app/offline_sync.dart';
 import 'package:hisobchi_app/security.dart';
 import 'package:hisobchi_app/shift_breakdown.dart';
+import 'package:hisobchi_app/staff_report.dart';
 import 'package:hisobchi_app/theme.dart';
 import 'package:hisobchi_app/widgets.dart';
 import 'package:hisobchi_app/widgets_3d.dart';
@@ -2329,5 +2330,62 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('QASSOB · #9 (qisman)'), findsOneWidget);
     });
+  });
+
+  testWidgets('staff report sheet lists who did what per period', (tester) async {
+    final api = HisobchiApiClient(baseUrl: 'https://hisobchi.domen.uz');
+    final asked = <String>[];
+    Map<String, dynamic> rep(String preset) => {
+          'date_from': '2026-12-05',
+          'date_to': '2026-12-05',
+          'staff': [
+            {
+              'user_id': 801,
+              'name': preset == 'today' ? 'Olimjon kassir' : 'Sardor',
+              'role': 'kassir',
+              'nakladnoy_count': 2,
+              'nakladnoy_total': 1600000,
+              'by_method': {
+                'cash': {'count': 1, 'total': 1000000},
+                'debt': {'count': 1, 'total': 600000},
+              },
+              'debts_paid_count': 1,
+              'debts_paid_total': 600000,
+              'cash_ops': {
+                'main': {'count': 1, 'total': 3000000},
+              },
+              'last_activity': '2026-12-05 14:20',
+            },
+          ],
+          'totals': {
+            'nakladnoy_count': 2,
+            'nakladnoy_total': 1600000,
+            'debts_paid_count': 1,
+            'debts_paid_total': 600000,
+          },
+        };
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(Brightness.light),
+      home: Scaffold(
+        body: StaffReportSheet(
+          api: api,
+          loader: (p) async {
+            asked.add(p);
+            return rep(p);
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Olimjon kassir'), findsOneWidget);
+    expect(find.text('Kassir'), findsOneWidget);
+    expect(find.text('Nakladnoy yubordi • 2 ta'), findsOneWidget);
+    expect(find.text('Naqd 1 · Qarzga 1'), findsOneWidget);
+    expect(find.text("Qarz to'ladi • 1 ta"), findsOneWidget);
+    expect(find.text('Pul oldim • 1 ta'), findsOneWidget);
+    await tester.tap(find.text('Kecha'));
+    await tester.pumpAndSettle();
+    expect(asked, ['today', 'yesterday']);
+    expect(find.text('Sardor'), findsOneWidget);
   });
 }

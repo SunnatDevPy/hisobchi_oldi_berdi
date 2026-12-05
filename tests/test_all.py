@@ -4816,3 +4816,68 @@ def test_group_caption_shows_which_staff_member_sent_nakladnoy(tmp_path: Path) -
         assert "Yubordi" not in render_nakladnoy_group_caption(old)
 
     asyncio.run(_run_with_db(tmp_path, scenario))
+
+
+def test_staff_report_tracks_payers_and_cash_operators(tmp_path: Path) -> None:
+    """Who sent nakladnoys, who paid off debts and who entered cash ops — per staff member."""
+    from bot.handlers.admin_tools import render_staff_report_text
+    from bot.handlers.wallet_nakladnoy import render_nakladnoy_group_caption, render_status_text
+    from database.crud import (
+        get_staff_report,
+        mark_nakladnoy_as_paid,
+        remember_staff_name,
+        set_user_role,
+        today_iso,
+    )
+
+    async def scenario(db: AsyncSession) -> None:
+        await set_user_role(db, 801, "kassir", label="Olimjon kassir")
+        await remember_staff_name(db, 802, "Sardor Aliyev")
+        sess = await get_or_create_open_session(db, report_date=today_iso())
+
+        p1 = await create_pending_nakladnoy(db, "NAFIS", 1_000_000, session_id=sess.id, created_by=801)
+        await confirm_nakladnoy(db, p1.id)
+        p2 = await create_pending_nakladnoy(db, "QASSOB", 600_000, session_id=sess.id, created_by=801)
+        await confirm_nakladnoy(db, p2.id, is_debt=True)
+        p3 = await create_pending_nakladnoy(db, "OMBOR", 200_000, session_id=sess.id)
+        await confirm_nakladnoy(db, p3.id)
+
+        await mark_nakladnoy_as_paid(db, p2.id, user_id=802)
+        await db.refresh(p2)
+        assert (p2.paid_by, p2.paid_by_name) == (802, "Sardor Aliyev")
+        assert "💵 Qarzni to'ladi: <b>Sardor Aliyev</b>" in render_nakladnoy_group_caption(p2)
+
+        tx = await add_cash_transaction(
+            db, 3_000_000, source_type="main", session_id=sess.id,
+            created_by=802, created_by_name="Sardor A.",
+        )
+        assert tx.created_by == 802 and tx.created_by_name == "Sardor A."
+        await add_cash_transaction(db, 40_000, source_type="expense", session_id=sess.id, created_by=801)
+
+        rep = await get_staff_report(db, today_iso(), today_iso())
+        by_id = {r["user_id"]: r for r in rep["staff"]}
+        olim, sardor, unknown = by_id[801], by_id[802], by_id[None]
+        assert olim["name"] == "Olimjon kassir" and olim["role"] == "kassir"
+        assert (olim["nakladnoy_count"], olim["nakladnoy_total"]) == (2, 1_600_000)
+        assert olim["by_method"]["cash"]["count"] == 2  # debt was paid -> no longer counted as debt
+        assert olim["cash_ops"]["expense"] == {"count": 1, "total": 40_000}
+        assert sardor["name"] == "Sardor A."  # latest Telegram name wins
+        assert (sardor["debts_paid_count"], sardor["debts_paid_total"]) == (1, 600_000)
+        assert sardor["cash_ops"]["main"] == {"count": 1, "total": 3_000_000}
+        assert unknown["nakladnoy_count"] == 1
+        assert rep["staff"][-1]["user_id"] is None
+        assert rep["totals"]["nakladnoy_count"] == 3
+
+        text = render_staff_report_text("Bugun", rep)
+        assert "Olimjon kassir" in text and "Qarz to'ladi: <b>1 ta</b>" in text
+
+        s = await compute_session_summary(db, sess.id)
+        assert "— Sardor A." in render_status_text(s)
+
+        # Turning a paid nakladnoy back into debt clears the payer.
+        from database.crud import mark_nakladnoy_as_debt
+        await mark_nakladnoy_as_debt(db, p2.id)
+        await db.refresh(p2)
+        assert p2.paid_by is None and p2.paid_by_name is None
+
+    asyncio.run(_run_with_db(tmp_path, scenario))

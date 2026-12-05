@@ -31,6 +31,7 @@ from database.models import (
     SupplierDebt,
     SupplierMergeLog,
     UserRole,
+    StaffProfile,
 )
 
 
@@ -678,17 +679,24 @@ async def add_cash_transaction(
     source_type: str = "main",
     note: str = "",
     session_id: Optional[int] = None,
+    created_by: Optional[int] = None,
+    created_by_name: Optional[str] = None,
 ) -> CashTransaction:
     """Record a cash-in, kassa debt, or kassa repayment transaction in the active session."""
     if session_id is None:
         sess = await get_or_create_open_session(db)
         session_id = sess.id
+    staff_name = (
+        await resolve_staff_name(db, created_by, created_by_name) if created_by else None
+    )
     tx = CashTransaction(
         session_id=session_id,
         amount=float(amount),
         source_type=source_type,
         note=note.strip(),
         is_deleted=False,
+        created_by=int(created_by) if created_by else None,
+        created_by_name=staff_name,
     )
     db.add(tx)
     await db.commit()
@@ -793,15 +801,43 @@ async def create_pending_nakladnoy(
 async def resolve_staff_name(
     db: AsyncSession, user_id: Optional[int], telegram_name: Optional[str] = None
 ) -> Optional[str]:
-    """Name to show for a staff member: admin-given role label, else Telegram name, else ID."""
+    """Name to show for a staff member: admin-given role label, else Telegram name, else ID.
+
+    A Telegram name passed in is remembered in staff_profiles, so later actions that only
+    know the user id (debt payments, reports) still show a real name.
+    """
     if not user_id:
         return (telegram_name or "").strip() or None
+    tg = (telegram_name or "").strip()[:128]
+    if tg:
+        await remember_staff_name(db, int(user_id), tg)
     role = await db.get(UserRole, int(user_id))
     label = (role.label or "").strip() if role is not None else ""
     if label:
         return label[:128]
-    name = (telegram_name or "").strip()
-    return name[:128] if name else f"ID {user_id}"
+    if tg:
+        return tg
+    prof = await db.get(StaffProfile, int(user_id))
+    if prof is not None and (prof.full_name or "").strip():
+        return prof.full_name.strip()
+    return f"ID {user_id}"
+
+
+_STAFF_NAME_SEEN: Dict[int, str] = {}
+
+
+async def remember_staff_name(db: AsyncSession, user_id: int, full_name: str) -> None:
+    """Upsert a staff member's Telegram name (skips the write when unchanged)."""
+    name = (full_name or "").strip()[:128]
+    if not user_id or not name or _STAFF_NAME_SEEN.get(int(user_id)) == name:
+        return
+    prof = await db.get(StaffProfile, int(user_id))
+    if prof is None:
+        db.add(StaffProfile(user_id=int(user_id), full_name=name))
+    elif prof.full_name != name:
+        prof.full_name = name
+    await db.commit()
+    _STAFF_NAME_SEEN[int(user_id)] = name
 
 
 async def get_nakladnoy(db: AsyncSession, payment_id: int) -> Optional[NakladnoyPayment]:
@@ -944,6 +980,8 @@ async def mark_nakladnoy_as_debt(
     payment.is_debt = True
     payment.payment_method = "cash"
     payment.paid_at = None
+    payment.paid_by = None
+    payment.paid_by_name = None
     await db.commit()
     await db.refresh(payment)
     await log_action(
@@ -970,6 +1008,7 @@ async def mark_nakladnoy_as_paid(
     if payment is None or payment.status == "deleted":
         return None
     pm = normalize_payment_method(payment_method)
+    payer_name = await resolve_staff_name(db, user_id) if user_id else None
 
     if (
         payment.is_debt
@@ -998,6 +1037,10 @@ async def mark_nakladnoy_as_paid(
             payment_method=pm,
             paid_at=now_local(),
             created_at=now_local(),
+            created_by=int(user_id) if user_id else None,
+            created_by_name=payer_name,
+            paid_by=int(user_id) if user_id else None,
+            paid_by_name=payer_name,
         )
         db.add(paid_entry)
         await db.commit()
@@ -1028,10 +1071,14 @@ async def mark_nakladnoy_as_paid(
                 payment.note = f"{cur_note} | {tag_note}".strip(" |")
             moved_to_today = True
 
+    was_debt = bool(payment.is_debt)
     payment.status = "confirmed"
     payment.is_debt = False
     payment.payment_method = pm
     payment.paid_at = now_local()
+    if was_debt and user_id:
+        payment.paid_by = int(user_id)
+        payment.paid_by_name = payer_name
     await db.commit()
     await db.refresh(payment)
     pm_suffix = (
@@ -3220,3 +3267,137 @@ async def list_supplier_debt_entries(
         return rows[:limit]
     target = _norm_key(supplier_name)
     return [r for r in rows if _norm_key(r.supplier_name) == target][:limit]
+
+
+# ---------------------------------------------------------------------------
+# Staff (hodimlar) activity report
+# ---------------------------------------------------------------------------
+
+_CASH_TX_KEYS = ("main", "main_return", "kassa_debt", "kassa_repay", "expense")
+
+
+async def get_staff_report(db: AsyncSession, date_from: str, date_to: str) -> dict:
+    """Per staff member over [date_from, date_to] (local dates): nakladnoys submitted (by method),
+    debts paid, and cash operations entered. Unknown senders (old rows) go to user_id None."""
+    try:
+        lower = (datetime.strptime(date_from, "%Y-%m-%d").date() - timedelta(days=7)).isoformat()
+    except ValueError:
+        lower = date_from
+
+    def in_range(dt: Optional[datetime]) -> bool:
+        if dt is None:
+            return False
+        d = to_local_dt(dt).strftime("%Y-%m-%d")
+        return date_from <= d <= date_to
+
+    staff: Dict[Optional[int], dict] = {}
+
+    def row(uid: Optional[int]) -> dict:
+        key = int(uid) if uid else None
+        if key not in staff:
+            staff[key] = {
+                "user_id": key,
+                "name": "",
+                "role": None,
+                "nakladnoy_count": 0,
+                "nakladnoy_total": 0.0,
+                "by_method": {m: {"count": 0, "total": 0.0} for m in (*VALID_PAYMENT_METHODS, "debt")},
+                "debts_paid_count": 0,
+                "debts_paid_total": 0.0,
+                "cash_ops": {k: {"count": 0, "total": 0.0} for k in _CASH_TX_KEYS},
+                "last_activity": None,
+            }
+        return staff[key]
+
+    def touch(r: dict, dt: Optional[datetime]) -> None:
+        if dt is None:
+            return
+        cur = r["last_activity"]
+        loc = to_local_dt(dt)
+        if cur is None or loc > cur:
+            r["last_activity"] = loc
+
+    naks = (
+        await db.execute(
+            select(NakladnoyPayment)
+            .join(DailyCashSession, DailyCashSession.id == NakladnoyPayment.session_id)
+            .where(
+                NakladnoyPayment.status == "confirmed",
+                DailyCashSession.report_date >= lower,
+            )
+        )
+    ).scalars().all()
+    for n in naks:
+        is_partial_entry = bool(_PARTIAL_PAY_RE.search(n.note or ""))
+        if in_range(n.created_at) and not is_partial_entry:
+            r = row(n.created_by)
+            key = "debt" if n.is_debt else normalize_payment_method(n.payment_method)
+            r["nakladnoy_count"] += 1
+            r["nakladnoy_total"] += float(n.amount or 0)
+            r["by_method"][key]["count"] += 1
+            r["by_method"][key]["total"] += float(n.amount or 0)
+            touch(r, n.created_at)
+        if n.paid_by and not n.is_debt and in_range(n.paid_at):
+            r = row(n.paid_by)
+            r["debts_paid_count"] += 1
+            r["debts_paid_total"] += float(n.amount or 0)
+            touch(r, n.paid_at)
+
+    txs = (
+        await db.execute(
+            select(CashTransaction)
+            .join(DailyCashSession, DailyCashSession.id == CashTransaction.session_id)
+            .where(CashTransaction.is_deleted.is_(False), DailyCashSession.report_date >= lower)
+        )
+    ).scalars().all()
+    for t in txs:
+        if not in_range(t.created_at):
+            continue
+        r = row(t.created_by)
+        op = r["cash_ops"].setdefault(t.source_type, {"count": 0, "total": 0.0})
+        op["count"] += 1
+        op["total"] += float(t.amount or 0)
+        touch(r, t.created_at)
+
+    ids = [uid for uid in staff if uid]
+    roles = {
+        int(r.user_id): r
+        for r in (await db.scalars(select(UserRole).where(UserRole.user_id.in_(ids)))).all()
+    } if ids else {}
+    profiles = {
+        int(p.user_id): p
+        for p in (await db.scalars(select(StaffProfile).where(StaffProfile.user_id.in_(ids)))).all()
+    } if ids else {}
+    admin_ids = set(get_settings().admin_id_list)
+    for uid, r in staff.items():
+        if uid is None:
+            r["name"] = "Noma'lum (eski yozuvlar)"
+            continue
+        role = roles.get(uid)
+        prof = profiles.get(uid)
+        r["name"] = (
+            (role.label.strip() if role is not None and (role.label or "").strip() else "")
+            or (prof.full_name.strip() if prof is not None else "")
+            or f"ID {uid}"
+        )
+        r["role"] = "admin" if uid in admin_ids else (role.role if role is not None else None)
+
+    items = sorted(
+        staff.values(),
+        key=lambda r: (r["user_id"] is None, -(r["nakladnoy_total"] + r["debts_paid_total"])),
+    )
+    for r in items:
+        r["last_activity"] = (
+            r["last_activity"].strftime("%Y-%m-%d %H:%M") if r["last_activity"] else None
+        )
+    return {
+        "date_from": date_from,
+        "date_to": date_to,
+        "staff": items,
+        "totals": {
+            "nakladnoy_count": sum(r["nakladnoy_count"] for r in items),
+            "nakladnoy_total": sum(r["nakladnoy_total"] for r in items),
+            "debts_paid_count": sum(r["debts_paid_count"] for r in items),
+            "debts_paid_total": sum(r["debts_paid_total"] for r in items),
+        },
+    }

@@ -121,6 +121,8 @@ class CashTransaction(Base):
     source_type: Mapped[str] = mapped_column(String(32), nullable=False, default="main")
     note: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    created_by_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -150,6 +152,9 @@ class NakladnoyPayment(Base):
     # Staff member who submitted the nakladnoy (Telegram user id + display name at that time).
     created_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     created_by_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    # Staff member who paid this nakladnoy's debt (set only when an unpaid debt is paid).
+    paid_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    paid_by_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     group_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     group_message_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -271,6 +276,18 @@ class UserRole(Base):
     label: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class StaffProfile(Base):
+    """Last known Telegram display name of each staff member (for reports and captions)."""
+
+    __tablename__ = "staff_profiles"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
 

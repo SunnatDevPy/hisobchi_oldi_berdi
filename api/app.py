@@ -118,6 +118,7 @@ from database.crud import (
     get_nakladnoy_session_seq,
     get_or_create_open_session,
     get_period_statistics,
+    get_staff_report,
     get_prixod_report,
     get_range_report_data,
     get_recent_amounts_for_supplier,
@@ -215,6 +216,7 @@ def _serialize_cash_tx(tx: CashTransaction) -> CashTxOut:
         note=tx.note or "",
         created_at=format_local_dt(tx.created_at, "%Y-%m-%d %H:%M"),
         time_hm=format_local_dt(tx.created_at, "%H:%M"),
+        created_by_name=getattr(tx, "created_by_name", None),
     )
 
 
@@ -250,6 +252,7 @@ def _serialize_nakladnoy(
         session_status=session_status,
         origin_date=origin_date,
         created_by_name=getattr(n, "created_by_name", None),
+        paid_by_name=getattr(n, "paid_by_name", None),
     )
 
 
@@ -739,6 +742,8 @@ def create_api_app() -> FastAPI:
                         amount=payload.amount,
                         source_type=payload.source_type,
                         note=payload.note,
+                        created_by=user.user_id,
+                        created_by_name=await telegram_display_name(user.user_id),
                     )
                     return _serialize_cash_tx(tx).model_dump()
 
@@ -2099,6 +2104,33 @@ def create_api_app() -> FastAPI:
     # -----------------------------------------------------------------------
     # Stage 2: In-App Live Sverka & Period Statistics
     # -----------------------------------------------------------------------
+
+    @app.get("/stats/staff")
+    async def get_staff_stats_endpoint(
+        date_from: Optional[str] = Query(default=None),
+        date_to: Optional[str] = Query(default=None),
+        preset: Optional[str] = Query(default=None),
+        user: AuthenticatedUser = Depends(get_current_user),
+    ) -> dict:
+        """Per-staff activity: nakladnoys sent, debts paid, cash operations entered (admin only)."""
+        _require_admin_user(user)
+        clean_preset = (preset or "today").strip().lower()
+        today = now_local().date()
+        if date_from or date_to:
+            d_to = (date_to or today_iso()).strip()
+            d_from = (date_from or d_to).strip()
+            if d_from > d_to:
+                d_from, d_to = d_to, d_from
+        elif clean_preset == "yesterday":
+            d_from = d_to = (today - timedelta(days=1)).isoformat()
+        elif clean_preset in ("7", "week"):
+            d_from, d_to = (today - timedelta(days=6)).isoformat(), today.isoformat()
+        elif clean_preset == "month":
+            d_from, d_to = today.replace(day=1).isoformat(), today.isoformat()
+        else:
+            d_from = d_to = today.isoformat()
+        async with async_session_maker() as db:
+            return await get_staff_report(db, d_from, d_to)
 
     @app.get("/stats/period")
     async def get_period_stats_endpoint(

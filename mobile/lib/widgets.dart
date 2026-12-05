@@ -1292,7 +1292,9 @@ class _DashboardAnalyticsSectionState extends State<DashboardAnalyticsSection> {
           createdAt: tx.createdAt,
           badgeText: spec.badge,
           title: tx.note.isNotEmpty ? tx.note : spec.title,
-          subtitle: spec.title,
+          subtitle: tx.createdByName != null
+              ? '${spec.title} • ${tx.createdByName}'
+              : spec.title,
           amount: tx.amount,
           sign: spec.sign,
           icon: spec.icon,

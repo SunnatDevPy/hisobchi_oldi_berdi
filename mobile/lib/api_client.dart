@@ -46,6 +46,9 @@ class CashTxItem {
   final String createdAt;
   final String timeHm;
 
+  /// Staff member who entered this operation (null for older rows).
+  final String? createdByName;
+
   const CashTxItem({
     required this.id,
     required this.sessionId,
@@ -54,6 +57,7 @@ class CashTxItem {
     required this.note,
     required this.createdAt,
     required this.timeHm,
+    this.createdByName,
   });
 
   factory CashTxItem.fromJson(Map<String, dynamic> j) => CashTxItem(
@@ -64,7 +68,13 @@ class CashTxItem {
         note: (j['note'] ?? '').toString(),
         createdAt: (j['created_at'] ?? '').toString(),
         timeHm: (j['time_hm'] ?? '').toString(),
+        createdByName: _optName(j['created_by_name']),
       );
+}
+
+String? _optName(Object? v) {
+  final t = (v ?? '').toString().trim();
+  return t.isEmpty ? null : t;
 }
 
 class NakladnoyItem {
@@ -90,6 +100,10 @@ class NakladnoyItem {
   /// Report date (YYYY-MM-DD) of the earlier day this paid nakladnoy's debt came from; null for today's.
   final String? originDate;
 
+  /// Who sent this nakladnoy, and who later paid it off if it was a debt.
+  final String? createdByName;
+  final String? paidByName;
+
   bool get isClosedSession => sessionStatus == 'closed';
   bool get isOldDebtPayment => originDate != null && originDate!.isNotEmpty;
 
@@ -113,6 +127,8 @@ class NakladnoyItem {
     this.reportDate,
     this.sessionStatus = 'open',
     this.originDate,
+    this.createdByName,
+    this.paidByName,
   });
 
   factory NakladnoyItem.fromJson(Map<String, dynamic> j) => NakladnoyItem(
@@ -135,6 +151,8 @@ class NakladnoyItem {
         reportDate: j['report_date']?.toString(),
         sessionStatus: (j['session_status'] ?? 'open').toString(),
         originDate: j['origin_date']?.toString(),
+        createdByName: _optName(j['created_by_name']),
+        paidByName: _optName(j['paid_by_name']),
       );
 }
 
@@ -1247,6 +1265,14 @@ class HisobchiApiClient {
     if (preset != null && preset.isNotEmpty) q['preset'] = preset;
     final res = await _http
         .get(_uri('/stats/period', q), headers: _headers())
+        .timeout(const Duration(seconds: 15));
+    return _decodeJson(res);
+  }
+
+  /// Per-staff activity (admin only). [preset]: today | yesterday | 7 | month.
+  Future<Map<String, dynamic>> getStaffReport({String preset = 'today'}) async {
+    final res = await _http
+        .get(_uri('/stats/staff', {'preset': preset}), headers: _headers())
         .timeout(const Duration(seconds: 15));
     return _decodeJson(res);
   }

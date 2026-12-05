@@ -524,6 +524,7 @@ def stats_menu_kb() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="📋 Sverka (Joriy oy)", callback_data="sverka:month:current"),
                 InlineKeyboardButton(text="📋 Sverka (O'tgan oy)", callback_data="sverka:month:prev"),
             ],
+            [InlineKeyboardButton(text="👥 Hodimlar hisoboti", callback_data="staff:today")],
             [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="more:open")],
         ]
     )

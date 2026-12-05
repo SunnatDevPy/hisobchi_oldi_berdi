@@ -1,4 +1,4 @@
-﻿"""Owner/admin tools: /backup, /audit, /sverka, /stats, /roles, and error alerts."""
+﻿"""Owner/admin tools: /backup, /audit, /sverka, /stats, /roles, /hodimlar, and error alerts."""
 
 from __future__ import annotations
 
@@ -12,7 +12,14 @@ import traceback
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import BufferedInputFile, CallbackQuery, ErrorEvent, Message
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    ErrorEvent,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from bot.auth import deny_if_unauthorized, is_admin_role, is_authorized
 from bot.keyboards import roles_list_kb, stats_menu_kb
@@ -21,6 +28,7 @@ from database.crud import (
     format_local_dt,
     get_ai_usage_stats,
     get_period_statistics,
+    get_staff_report,
     get_supplier_sverka,
     list_audit_logs,
     list_user_roles,
@@ -278,6 +286,125 @@ async def cmd_roles(message: Message) -> None:
         parse_mode="HTML",
         reply_markup=roles_list_kb(roles, super_admins),
     )
+
+
+STAFF_PERIODS = {
+    "today": "Bugun",
+    "yesterday": "Kecha",
+    "7": "Oxirgi 7 kun",
+    "month": "Joriy oy",
+}
+_STAFF_METHOD_LABELS = (
+    ("cash", "💵 naqd"),
+    ("card", "💳 karta"),
+    ("transfer", "🏦 perech."),
+    ("debt", "📌 qarzga"),
+)
+_STAFF_CASH_LABELS = {
+    "main": "➕ Pul oldim",
+    "main_return": "↩️ Qaytarish",
+    "kassa_debt": "🏦 Kassadan qarz",
+    "kassa_repay": "✅ Kassaga qaytardi",
+    "expense": "🧾 Xarajat",
+}
+
+
+def staff_period_range(key: str) -> tuple[str, str]:
+    """Map a period key to an inclusive local-date range."""
+    today = now_local().date()
+    if key == "yesterday":
+        d = today - timedelta(days=1)
+        return d.isoformat(), d.isoformat()
+    if key == "7":
+        return (today - timedelta(days=6)).isoformat(), today.isoformat()
+    if key == "month":
+        return today.replace(day=1).isoformat(), today.isoformat()
+    return today.isoformat(), today.isoformat()
+
+
+def staff_report_kb(active: str) -> InlineKeyboardMarkup:
+    btns = [
+        InlineKeyboardButton(
+            text=("• " if k == active else "") + label, callback_data=f"staff:{k}"
+        )
+        for k, label in STAFF_PERIODS.items()
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[btns[:2], btns[2:]])
+
+
+def render_staff_report_text(title: str, rep: dict) -> str:
+    """Telegram HTML text for the per-staff activity report."""
+    period = (
+        f"<code>{rep['date_from']}</code>"
+        if rep["date_from"] == rep["date_to"]
+        else f"<code>{rep['date_from']}</code> → <code>{rep['date_to']}</code>"
+    )
+    lines = [f"👥 <b>Hodimlar hisoboti — {title}</b> ({period})", "==============================="]
+    if not rep["staff"]:
+        lines.append("<i>Bu davrda hech qanday amal yo'q.</i>")
+        return "\n".join(lines)
+    for r in rep["staff"]:
+        role = {"admin": " 👑", "kassir": " 💼", "viewer": " 👁"}.get(r.get("role") or "", "")
+        lines.append(f"\n👤 <b>{html.escape(r['name'])}</b>{role}")
+        if r["nakladnoy_count"]:
+            parts = [
+                f"{label} {v['count']}"
+                for key, label in _STAFF_METHOD_LABELS
+                if (v := r["by_method"].get(key)) and v["count"]
+            ]
+            lines.append(
+                f"  🧾 Nakladnoy: <b>{r['nakladnoy_count']} ta</b> — <b>{format_uzs(r['nakladnoy_total'])}</b>"
+                + (f"\n     <i>{' | '.join(parts)}</i>" if parts else "")
+            )
+        if r["debts_paid_count"]:
+            lines.append(
+                f"  💵 Qarz to'ladi: <b>{r['debts_paid_count']} ta</b> — <b>{format_uzs(r['debts_paid_total'])}</b>"
+            )
+        for key, op in r["cash_ops"].items():
+            if op["count"]:
+                label = _STAFF_CASH_LABELS.get(key, key)
+                lines.append(f"  {label}: <b>{op['count']} ta</b> — <b>{format_uzs(op['total'])}</b>")
+        if r.get("last_activity"):
+            lines.append(f"  🕒 Oxirgi amal: <code>{r['last_activity']}</code>")
+    t = rep["totals"]
+    lines.append(
+        f"\n💰 Jami: nakladnoy <b>{t['nakladnoy_count']} ta / {format_uzs(t['nakladnoy_total'])}</b>"
+        f" | qarz to'lovi <b>{t['debts_paid_count']} ta / {format_uzs(t['debts_paid_total'])}</b>"
+    )
+    return "\n".join(lines)[:4000]
+
+
+async def _staff_report_payload(key: str) -> str:
+    date_from, date_to = staff_period_range(key)
+    async with async_session_maker() as db:
+        rep = await get_staff_report(db, date_from, date_to)
+    return render_staff_report_text(STAFF_PERIODS.get(key, "Bugun"), rep)
+
+
+@router.message(Command("hodimlar"), F.chat.type == "private")
+async def cmd_staff_report(message: Message) -> None:
+    """/hodimlar — who submitted nakladnoys, paid debts and entered cash operations."""
+    if not is_admin_role(message.from_user.id if message.from_user else None):
+        return
+    await message.answer(
+        await _staff_report_payload("today"), parse_mode="HTML", reply_markup=staff_report_kb("today")
+    )
+
+
+@router.callback_query(F.data.startswith("staff:"))
+async def cb_staff_report(cb: CallbackQuery) -> None:
+    if not is_admin_role(cb.from_user.id if cb.from_user else None):
+        await cb.answer("Faqat admin uchun", show_alert=True)
+        return
+    key = cb.data.split(":", 1)[1]
+    if key not in STAFF_PERIODS:
+        key = "today"
+    text = await _staff_report_payload(key)
+    try:
+        await cb.message.edit_text(text, parse_mode="HTML", reply_markup=staff_report_kb(key))
+    except TelegramBadRequest:
+        pass
+    await cb.answer()
 
 
 @router.errors()

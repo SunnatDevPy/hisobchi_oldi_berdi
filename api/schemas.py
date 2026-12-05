@@ -47,6 +47,7 @@ class CashTxOut(BaseModel):
     note: str
     created_at: str
     time_hm: str
+    created_by_name: Optional[str] = None
 
 
 class CashCreateRequest(BaseModel):
@@ -84,6 +85,7 @@ class NakladnoyOut(BaseModel):
     session_status: str = "open"
     origin_date: Optional[str] = None
     created_by_name: Optional[str] = None
+    paid_by_name: Optional[str] = None
 
 
 class NakladnoyUpdateRequest(BaseModel):

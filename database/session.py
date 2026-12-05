@@ -110,6 +110,12 @@ def upgrade_existing_schema(sync_conn: Connection) -> None:
             sync_conn.execute(
                 text("ALTER TABLE nakladnoy_payments ADD COLUMN created_by_name VARCHAR(128)")
             )
+        if "paid_by" not in cols:
+            sync_conn.execute(text("ALTER TABLE nakladnoy_payments ADD COLUMN paid_by BIGINT"))
+        if "paid_by_name" not in cols:
+            sync_conn.execute(
+                text("ALTER TABLE nakladnoy_payments ADD COLUMN paid_by_name VARCHAR(128)")
+            )
         indexes = {ix["name"] for ix in inspector.get_indexes("nakladnoy_payments")}
         if "ix_nakladnoy_payments_photo_unique_id" not in indexes:
             sync_conn.execute(
@@ -131,6 +137,15 @@ def upgrade_existing_schema(sync_conn: Connection) -> None:
                     "CREATE INDEX IF NOT EXISTS ix_nakladnoy_payments_payment_method "
                     "ON nakladnoy_payments (payment_method)"
                 )
+            )
+
+    if "cash_transactions" in tables:
+        cols = {c["name"] for c in inspector.get_columns("cash_transactions")}
+        if "created_by" not in cols:
+            sync_conn.execute(text("ALTER TABLE cash_transactions ADD COLUMN created_by BIGINT"))
+        if "created_by_name" not in cols:
+            sync_conn.execute(
+                text("ALTER TABLE cash_transactions ADD COLUMN created_by_name VARCHAR(128)")
             )
 
     if "audit_logs" in tables:
@@ -165,6 +180,28 @@ def upgrade_existing_schema(sync_conn: Connection) -> None:
                             f"TYPE NUMERIC(15, 2) USING ROUND({col_name}::numeric, 2)"
                         )
                     )
+
+    if "nakladnoy_payments" in tables and "audit_logs" in tables:
+        # Recover who submitted / who paid older nakladnoys from the audit trail
+        # (runs after audit_logs.user_id is guaranteed to exist).
+        sync_conn.execute(
+            text(
+                "UPDATE nakladnoy_payments SET created_by = ("
+                "SELECT a.user_id FROM audit_logs a WHERE a.entity = 'nakladnoy' "
+                "AND a.entity_id = nakladnoy_payments.id AND a.action LIKE 'confirm%' "
+                "AND a.user_id IS NOT NULL ORDER BY a.id LIMIT 1) "
+                "WHERE created_by IS NULL"
+            )
+        )
+        sync_conn.execute(
+            text(
+                "UPDATE nakladnoy_payments SET paid_by = ("
+                "SELECT a.user_id FROM audit_logs a WHERE a.entity = 'nakladnoy' "
+                "AND a.entity_id = nakladnoy_payments.id AND a.action = 'mark_paid' "
+                "AND a.user_id IS NOT NULL ORDER BY a.id DESC LIMIT 1) "
+                "WHERE paid_by IS NULL AND is_debt = FALSE"
+            )
+        )
 
 
 def create_engine_and_session(
