@@ -3513,6 +3513,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
       if (_filterMode == 'debt' && !n.isDebt) {
         return false;
       }
+      if (_filterMode == 'old_debt' && !n.isOldDebtPayment) {
+        return false;
+      }
       if (_searchQuery.isNotEmpty) {
         final q = _searchQuery.toLowerCase();
         return n.supplierName.toLowerCase().contains(q) ||
@@ -3653,6 +3656,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                 .where((n) => !n.isDebt && n.paymentMethod == 'kassa')
                 .length;
             final debtCnt = s.nakladnoys.where((n) => n.isDebt).length;
+            final oldDebtCnt =
+                s.nakladnoys.where((n) => n.isOldDebtPayment).length;
 
             return Row(
               children: [
@@ -3710,6 +3715,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                         icon: Icons.push_pin_rounded,
                         accentColor: AppTokens.debtAmber,
                         badge: '$debtCnt',
+                      ),
+                      CustomDropdownOption<String>(
+                        value: 'old_debt',
+                        label: "Eski qarz to'landi",
+                        selectedLabel: 'Eski qarzlar',
+                        subtitle: "Oldingi kunlar qarzi to'langan",
+                        icon: Icons.history_rounded,
+                        accentColor: AppTokens.brandOrchid,
+                        badge: '$oldDebtCnt',
                       ),
                     ],
                     onChanged: (v) => setState(() => _filterMode = v),
@@ -16085,6 +16099,12 @@ class AmallarAllModeStatsCard extends StatelessWidget {
     final isDark = isDarkCtx(context);
     var cashCnt = 0;
     var cashAmt = 0.0;
+    var todayCashCnt = 0;
+    var todayCashAmt = 0.0;
+    var oldCashCnt = 0;
+    var oldCashAmt = 0.0;
+    var oldNonCashCnt = 0;
+    var oldNonCashAmt = 0.0;
     var cardCnt = 0;
     var cardAmt = 0.0;
     var transferCnt = 0;
@@ -16099,26 +16119,48 @@ class AmallarAllModeStatsCard extends StatelessWidget {
         debtCnt++;
         debtAmt += n.amount;
       } else {
+        final isOld = n.isOldDebtPayment;
         switch (n.paymentMethod) {
           case 'card':
             cardCnt++;
             cardAmt += n.amount;
+            if (isOld) {
+              oldNonCashCnt++;
+              oldNonCashAmt += n.amount;
+            }
             break;
           case 'transfer':
             transferCnt++;
             transferAmt += n.amount;
+            if (isOld) {
+              oldNonCashCnt++;
+              oldNonCashAmt += n.amount;
+            }
             break;
           case 'kassa':
             kassaCnt++;
             kassaAmt += n.amount;
+            if (isOld) {
+              oldNonCashCnt++;
+              oldNonCashAmt += n.amount;
+            }
             break;
           default:
             cashCnt++;
             cashAmt += n.amount;
+            if (isOld) {
+              oldCashCnt++;
+              oldCashAmt += n.amount;
+            } else {
+              todayCashCnt++;
+              todayCashAmt += n.amount;
+            }
         }
       }
     }
 
+    final oldTotalCnt = oldCashCnt + oldNonCashCnt;
+    final oldTotalAmt = oldCashAmt + oldNonCashAmt;
     final totalAmt = cashAmt + cardAmt + transferAmt + kassaAmt + debtAmt;
     final allRows = <({
       String key,
@@ -16283,6 +16325,146 @@ class AmallarAllModeStatsCard extends StatelessWidget {
                 }),
             ],
           ),
+          const SizedBox(height: 9),
+          Builder(builder: (context) {
+            final (cashFg, _, _) =
+                AppTokens.semanticSurface(context, AppTokens.cashGreen);
+            final (oldFg, _, _) =
+                AppTokens.semanticSurface(context, AppTokens.debtAmber);
+            final secondary = textSecondaryOf(context);
+            final subBg = isDark
+                ? Colors.white.withValues(alpha: 0.04)
+                : const Color(0xFFF6F8F7);
+            final subBorder = isDark
+                ? AppTokens.cardBorderDark.withValues(alpha: 0.8)
+                : AppTokens.cardBorderLight;
+
+            Widget statRow({
+              required Color dotColor,
+              required String label,
+              required String value,
+              Color? labelColor,
+              Color? valueColor,
+              bool bold = false,
+              VoidCallback? onTap,
+            }) {
+              final row = Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2.5),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: dotColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: bold ? 11.8 : 11.2,
+                          fontWeight: bold ? FontWeight.w900 : FontWeight.w700,
+                          color: labelColor ??
+                              (bold
+                                  ? Theme.of(context).colorScheme.onSurface
+                                  : secondary),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      value,
+                      style: TextStyle(
+                        fontSize: bold ? 11.8 : 11.2,
+                        fontWeight: bold ? FontWeight.w900 : FontWeight.w800,
+                        color: valueColor ??
+                            Theme.of(context).colorScheme.onSurface,
+                        fontFeatures: AppTokens.tabularNums,
+                      ),
+                    ),
+                    if (onTap != null) ...[
+                      const SizedBox(width: 2),
+                      Icon(Icons.chevron_right_rounded,
+                          size: 14, color: oldFg),
+                    ],
+                  ],
+                ),
+              );
+              if (onTap == null) return row;
+              return InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onTap();
+                },
+                child: row,
+              );
+            }
+
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: subBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: subBorder),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  statRow(
+                    dotColor: AppTokens.cashGreen,
+                    label: 'Bugungi naqd',
+                    value: '$todayCashCnt ta • ${formatUzs(todayCashAmt)}',
+                  ),
+                  statRow(
+                    dotColor: AppTokens.debtAmber,
+                    label: "Eski qarz to'landi (naqd)",
+                    value: '$oldCashCnt ta • ${formatUzs(oldCashAmt)}',
+                    labelColor: oldCashCnt > 0 ? oldFg : secondary,
+                    valueColor: oldCashCnt > 0 ? oldFg : secondary,
+                    onTap: oldTotalCnt > 0
+                        ? () => onSelectFilter('old_debt')
+                        : null,
+                  ),
+                  if (oldNonCashCnt > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 13, bottom: 2),
+                      child: Text(
+                        "+ Naqdsiz eski qarz: $oldNonCashCnt ta • ${formatUzs(oldNonCashAmt)} (jami eski qarz: $oldTotalCnt ta • ${formatUzs(oldTotalAmt)})",
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: secondary,
+                          fontFeatures: AppTokens.tabularNums,
+                        ),
+                      ),
+                    ),
+                  Divider(height: 10, thickness: 0.8, color: subBorder),
+                  statRow(
+                    dotColor: AppTokens.cashGreen,
+                    label: 'Umumiy naqd',
+                    value: '$cashCnt ta • ${formatUzs(cashAmt)}',
+                    labelColor: cashFg,
+                    valueColor: cashFg,
+                    bold: true,
+                  ),
+                  statRow(
+                    dotColor: AppTokens.brand,
+                    label: 'Umumiy jami',
+                    value:
+                        '${items.length} ta • ${formatUzs(totalAmt, withCurrency: true)}',
+                    valueColor: AppTokens.brand,
+                    bold: true,
+                  ),
+                ],
+              ),
+            );
+          }),
         ],
       ),
     );

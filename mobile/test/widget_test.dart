@@ -2544,20 +2544,36 @@ void main() {
         id: 2,
         sessionId: 1,
         displayNum: '#2',
-        supplierName: 'By Malika',
-        amount: 300000,
-        paymentMethod: 'card',
+        supplierName: 'Eski Qarz Naqd',
+        amount: 400000,
+        paymentMethod: 'cash',
         isDebt: false,
-        note: '',
+        note: "Qarz (2026-12-04) to'landi",
         hasPhoto: false,
         inGroup: true,
-        createdAt: '2026-12-06 10:15',
-        timeHm: '10:15',
+        createdAt: '2026-12-06 10:10',
+        timeHm: '10:10',
+        originDate: '2026-12-04',
       ),
       const NakladnoyItem(
         id: 3,
         sessionId: 1,
         displayNum: '#3',
+        supplierName: 'By Malika',
+        amount: 300000,
+        paymentMethod: 'card',
+        isDebt: false,
+        note: "Qarz (2026-12-03) to'landi",
+        hasPhoto: false,
+        inGroup: true,
+        createdAt: '2026-12-06 10:15',
+        timeHm: '10:15',
+        originDate: '2026-12-03',
+      ),
+      const NakladnoyItem(
+        id: 4,
+        sessionId: 1,
+        displayNum: '#4',
         supplierName: 'Non Oka',
         amount: 200000,
         paymentMethod: 'kassa',
@@ -2584,13 +2600,32 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text("To'lov turlari statistikasi"), findsOneWidget);
-    expect(find.text('3 ta • 1 000 000'), findsOneWidget);
-    expect(find.text('Naqd: 1 ta • 500 000 (50%)'), findsOneWidget);
-    expect(find.text('Karta: 1 ta • 300 000 (30%)'), findsOneWidget);
-    expect(find.text('Kassa: 1 ta • 200 000 (20%)'), findsOneWidget);
+    expect(find.text('4 ta • 1 400 000'), findsOneWidget);
+    expect(find.text('Naqd: 2 ta • 900 000 (64%)'), findsOneWidget);
+    expect(find.text('Karta: 1 ta • 300 000 (21%)'), findsOneWidget);
+    expect(find.text('Kassa: 1 ta • 200 000 (14%)'), findsOneWidget);
 
-    await tester.tap(find.text('Karta: 1 ta • 300 000 (30%)'));
+    expect(find.text('Bugungi naqd'), findsOneWidget);
+    expect(find.text('1 ta • 500 000'), findsOneWidget);
+    expect(find.text("Eski qarz to'landi (naqd)"), findsOneWidget);
+    expect(find.text('1 ta • 400 000'), findsOneWidget);
+    expect(
+      find.text(
+        '+ Naqdsiz eski qarz: 1 ta • 300 000 (jami eski qarz: 2 ta • 700 000)',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Umumiy naqd'), findsOneWidget);
+    expect(find.text('2 ta • 900 000'), findsOneWidget);
+    expect(find.text('Umumiy jami'), findsOneWidget);
+    expect(find.text("4 ta • 1 400 000 so'm"), findsOneWidget);
+
+    await tester.tap(find.text('Karta: 1 ta • 300 000 (21%)'));
     await tester.pump();
     expect(pickedFilter, equals('card'));
+
+    await tester.tap(find.text("Eski qarz to'landi (naqd)"));
+    await tester.pump();
+    expect(pickedFilter, equals('old_debt'));
   });
 }
