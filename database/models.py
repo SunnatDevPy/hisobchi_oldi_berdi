@@ -76,7 +76,9 @@ class DailyCashSession(Base):
         back_populates="session", cascade="all, delete-orphan"
     )
     nakladnoy_payments: Mapped[List["NakladnoyPayment"]] = relationship(
-        back_populates="session", cascade="all, delete-orphan"
+        back_populates="session",
+        cascade="all, delete-orphan",
+        foreign_keys="NakladnoyPayment.session_id",
     )
     reconciliations: Mapped[List["CashReconciliation"]] = relationship(
         back_populates="session", cascade="all, delete-orphan"
@@ -139,6 +141,10 @@ class NakladnoyPayment(Base):
     session_id: Mapped[int] = mapped_column(
         ForeignKey("daily_cash_sessions.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # Original session where this nakladnoy arrived as debt before being paid in a later session.
+    origin_session_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("daily_cash_sessions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     supplier_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     amount: Mapped[float] = mapped_column(MONEY, nullable=False, default=0.0)
     original_amount: Mapped[Optional[float]] = mapped_column(MONEY, nullable=True)
@@ -164,7 +170,9 @@ class NakladnoyPayment(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
-    session: Mapped["DailyCashSession"] = relationship(back_populates="nakladnoy_payments")
+    session: Mapped["DailyCashSession"] = relationship(
+        back_populates="nakladnoy_payments", foreign_keys=[session_id]
+    )
 
 
 class PrixodReport(Base):

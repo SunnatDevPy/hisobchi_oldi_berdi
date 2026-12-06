@@ -5132,3 +5132,86 @@ def test_telegram_webhook_endpoint_checks_secret_and_feeds_dispatcher(tmp_path: 
     finally:
         clear_role_cache()
         get_settings.cache_clear()
+
+
+def test_settled_later_debt_preserved_on_origin_session_and_backfilled(tmp_path):
+    """Debts from Dec 2 paid on Dec 3 remain visible on Dec 2 as settled-later without changing Dec 2 cash."""
+    from database.crud import (
+        add_cash_transaction,
+        close_cash_session,
+        compute_session_summary,
+        confirm_nakladnoy,
+        create_pending_nakladnoy,
+        get_or_create_open_session,
+        mark_nakladnoy_as_debt,
+        mark_nakladnoy_as_paid,
+    )
+    from database.models import NakladnoyPayment
+    from database.session import upgrade_existing_schema
+    from api.app import _serialize_session_nakladnoys
+
+    async def scenario():
+        db_file = tmp_path / "settled_later.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        try:
+            async with maker() as db:
+                s_dec2 = await get_or_create_open_session(db, report_date="2026-12-02")
+                await add_cash_transaction(db, 1_000_000, source_type="main", session_id=s_dec2.id)
+                p_cash = await create_pending_nakladnoy(db, "Bugungi Naqd", 300_000, session_id=s_dec2.id)
+                await confirm_nakladnoy(db, p_cash.id, payment_method="cash")
+                p_debt1 = await create_pending_nakladnoy(db, "Mirzaolim", 1_375_000, session_id=s_dec2.id)
+                c_debt1 = await confirm_nakladnoy(db, p_debt1.id, is_debt=True)
+                p_debt2 = await create_pending_nakladnoy(db, "Legacy Backfill", 500_000, session_id=s_dec2.id)
+                c_debt2 = await confirm_nakladnoy(db, p_debt2.id, is_debt=True)
+
+                await close_cash_session(db, actual_counted_cash=700_000, session_id=s_dec2.id)
+
+                # Day 2: 2026-12-03
+                s_dec3 = await get_or_create_open_session(db, report_date="2026-12-03")
+                await add_cash_transaction(db, 3_000_000, source_type="main", session_id=s_dec3.id)
+                paid1, moved1 = await mark_nakladnoy_as_paid(db, c_debt1.id, payment_method="cash")
+                assert moved1 is True
+                assert paid1.origin_session_id == s_dec2.id
+                assert paid1.session_id == s_dec3.id
+
+                # Simulate pre-migration row where origin_session_id was NULL and only note had Qarz (...) to'landi
+                legacy = await db.get(NakladnoyPayment, c_debt2.id)
+                legacy.session_id = s_dec3.id
+                legacy.origin_session_id = None
+                legacy.is_debt = False
+                legacy.payment_method = "cash"
+                legacy.note = "Qarz (2026-12-02) to'landi"
+                await db.commit()
+
+            # Run idempotent schema upgrade + backfill
+            async with eng.begin() as conn:
+                await conn.run_sync(upgrade_existing_schema)
+
+            async with maker() as db:
+                sum_dec2 = await compute_session_summary(db, session_id=s_dec2.id)
+                assert sum_dec2.expected_cash == 700_000.0
+                assert len(sum_dec2.settled_later_nakladnoys) == 2
+                assert sum_dec2.payment_breakdown["settled_later"]["count"] == 2
+                assert sum_dec2.payment_breakdown["settled_later"]["total"] == 1_875_000.0
+                ser_dec2 = _serialize_session_nakladnoys(sum_dec2)
+                settled_outs = [x for x in ser_dec2 if x.is_settled_later_debt]
+                assert len(settled_outs) == 2
+                assert all(x.paid_on_date == "2026-12-03" for x in settled_outs)
+                assert all(x.origin_date is None for x in settled_outs)
+
+                sum_dec3 = await compute_session_summary(db, session_id=s_dec3.id)
+                ser_dec3 = _serialize_session_nakladnoys(sum_dec3)
+                old_outs = [x for x in ser_dec3 if x.origin_date == "2026-12-02"]
+                assert len(old_outs) == 2
+                assert all(x.paid_on_date == "2026-12-03" and not x.is_settled_later_debt for x in old_outs)
+
+                # Reverting paid1 back to unpaid debt restores it to Dec 2's session
+                reverted = await mark_nakladnoy_as_debt(db, c_debt1.id)
+                assert reverted.session_id == s_dec2.id
+                assert reverted.origin_session_id is None
+                assert reverted.is_debt is True
+        finally:
+            await eng.dispose()
+
+    asyncio.run(scenario())

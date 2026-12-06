@@ -238,6 +238,8 @@ def _serialize_nakladnoy(
     report_date: Optional[str] = None,
     session_status: str = "open",
     origin_date: Optional[str] = None,
+    paid_on_date: Optional[str] = None,
+    is_settled_later_debt: bool = False,
 ) -> NakladnoyOut:
     pm = normalize_payment_method(getattr(n, "payment_method", "cash"))
     has_ph = bool(n.photo_file_id) or has_local_photo(int(n.id))
@@ -264,9 +266,57 @@ def _serialize_nakladnoy(
         report_date=report_date,
         session_status=session_status,
         origin_date=origin_date,
+        paid_on_date=paid_on_date,
+        is_settled_later_debt=is_settled_later_debt,
         created_by_name=getattr(n, "created_by_name", None),
         paid_by_name=getattr(n, "paid_by_name", None),
     )
+
+
+def _serialize_session_nakladnoys(summary) -> list[NakladnoyOut]:
+    """Serialize all nakladnoys belonging to a session, including debts later settled in future sessions."""
+    settled_list = list(getattr(summary, "settled_later_nakladnoys", []) or [])
+    settled_paid_dates = dict(getattr(summary, "settled_later_paid_dates", {}) or {})
+    settled_ids = {int(n.id) for n in settled_list}
+    all_naks = sorted(
+        [
+            *summary.confirmed_nakladnoys,
+            *summary.noncash_nakladnoys,
+            *summary.debt_nakladnoys,
+            *settled_list,
+        ],
+        key=lambda x: x.id,
+    )
+    out: list[NakladnoyOut] = []
+    for idx, n in enumerate(all_naks, start=1):
+        nid = int(n.id)
+        if nid in settled_ids:
+            out.append(
+                _serialize_nakladnoy(
+                    n,
+                    session_seq=idx,
+                    report_date=summary.session.report_date,
+                    session_status="closed",
+                    origin_date=None,
+                    paid_on_date=settled_paid_dates.get(nid),
+                    is_settled_later_debt=True,
+                )
+            )
+        else:
+            orig_dt = summary.payment_origin.get(nid)
+            eff_dt = effective_tx_local_date(n.paid_at or n.created_at, summary.session)
+            out.append(
+                _serialize_nakladnoy(
+                    n,
+                    session_seq=idx,
+                    report_date=eff_dt,
+                    session_status=summary.session.status,
+                    origin_date=orig_dt,
+                    paid_on_date=eff_dt if orig_dt else None,
+                    is_settled_later_debt=False,
+                )
+            )
+    return out
 
 
 async def _batch_session_statuses(db, payments: list[NakladnoyPayment]) -> dict[int, str]:
@@ -678,24 +728,7 @@ def create_api_app() -> FastAPI:
             summary = await compute_session_summary(db)
             grp_info = await _load_group_info(db)
 
-        all_naks = sorted(
-            [
-                *summary.confirmed_nakladnoys,
-                *summary.noncash_nakladnoys,
-                *summary.debt_nakladnoys,
-            ],
-            key=lambda x: x.id,
-        )
-        nak_outs = [
-            _serialize_nakladnoy(
-                n,
-                session_seq=idx,
-                report_date=effective_tx_local_date(n.paid_at or n.created_at, summary.session),
-                session_status=summary.session.status,
-                origin_date=summary.payment_origin.get(int(n.id)),
-            )
-            for idx, n in enumerate(all_naks, start=1)
-        ]
+        nak_outs = _serialize_session_nakladnoys(summary)
         cash_outs = [_serialize_cash_tx(tx) for tx in summary.cash_transactions]
 
         return StatusSummaryResponse(
@@ -1508,23 +1541,7 @@ def create_api_app() -> FastAPI:
                 ]
             else:
                 summary = await compute_session_summary(db)
-                all_naks = sorted(
-                    [
-                        *summary.confirmed_nakladnoys,
-                        *summary.noncash_nakladnoys,
-                        *summary.debt_nakladnoys,
-                    ],
-                    key=lambda x: x.id,
-                )
-                items = [
-                    _serialize_nakladnoy(
-                        n,
-                        session_seq=idx,
-                        report_date=summary.session.report_date,
-                        session_status=summary.session.status,
-                    )
-                    for idx, n in enumerate(all_naks, start=1)
-                ]
+                items = _serialize_session_nakladnoys(summary)
         return {"items": items}
 
     @app.get("/nakladnoy/{payment_id}/photo")
@@ -2038,24 +2055,7 @@ def create_api_app() -> FastAPI:
                 raise HTTPException(status_code=404, detail="Smena topilmadi") from exc
             grp_info = await _load_group_info(db)
 
-        all_naks = sorted(
-            [
-                *summary.confirmed_nakladnoys,
-                *summary.noncash_nakladnoys,
-                *summary.debt_nakladnoys,
-            ],
-            key=lambda x: x.id,
-        )
-        nak_outs = [
-            _serialize_nakladnoy(
-                n,
-                session_seq=idx,
-                report_date=effective_tx_local_date(n.paid_at or n.created_at, summary.session),
-                session_status=summary.session.status,
-                origin_date=summary.payment_origin.get(int(n.id)),
-            )
-            for idx, n in enumerate(all_naks, start=1)
-        ]
+        nak_outs = _serialize_session_nakladnoys(summary)
         cash_outs = [_serialize_cash_tx(tx) for tx in summary.cash_transactions]
         return StatusSummaryResponse(
             session_id=int(summary.session.id),

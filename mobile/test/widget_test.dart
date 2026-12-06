@@ -2628,4 +2628,81 @@ void main() {
     await tester.pump();
     expect(pickedFilter, equals('old_debt'));
   });
+
+  testWidgets(
+      'Origin-day settled-later debts show Qarz edi -> paid date badge and stats filter',
+      (tester) async {
+    String? pickedFilter;
+    final settledItem = const NakladnoyItem(
+      id: 319,
+      sessionId: 15,
+      displayNum: '#319 / 2',
+      supplierName: 'Mirzaolim',
+      amount: 1375000,
+      paymentMethod: 'cash',
+      isDebt: false,
+      note: "Qarz (2026-12-02) to'landi",
+      hasPhoto: false,
+      inGroup: true,
+      createdAt: '2026-12-02 13:15',
+      timeHm: '13:15',
+      reportDate: '2026-12-02',
+      paidOnDate: '2026-12-03',
+      isSettledLaterDebt: true,
+    );
+    final todayCashItem = const NakladnoyItem(
+      id: 317,
+      sessionId: 14,
+      displayNum: '#317 / 1',
+      supplierName: 'Bugungi Naqd',
+      amount: 625000,
+      paymentMethod: 'cash',
+      isDebt: false,
+      note: '',
+      hasPhoto: false,
+      inGroup: true,
+      createdAt: '2026-12-02 10:00',
+      timeHm: '10:00',
+      reportDate: '2026-12-02',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: ListView(
+            children: [
+              AmallarAllModeStatsCard(
+                items: [todayCashItem, settledItem],
+                onSelectFilter: (m) => pickedFilter = m,
+              ),
+              NakladnoyListCard(
+                item: settledItem,
+                onTap: () {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Settled-later debt must NOT inflate today's cash count/amount
+    expect(find.text('Naqd: 1 ta • 625 000 (31%)'), findsOneWidget);
+    expect(
+      find.text("Qarz edi (to'landi): 1 ta • 1 375 000 (69%)"),
+      findsOneWidget,
+    );
+    expect(find.text("Qarz edi → keyin to'landi"), findsOneWidget);
+    expect(
+      find.text("↳ 03.12 da to'landi: 1 ta (1 375 000)"),
+      findsOneWidget,
+    );
+    expect(find.text('Qarz edi · 03.12'), findsOneWidget);
+    expect(find.text("Qarz edi → 03.12 da to'landi (Naqd)"), findsOneWidget);
+
+    await tester.tap(find.text("Qarz edi → keyin to'landi"));
+    await tester.pump();
+    expect(pickedFilter, equals('paid_later'));
+  });
 }

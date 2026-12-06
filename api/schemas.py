@@ -84,6 +84,10 @@ class NakladnoyOut(BaseModel):
     report_date: Optional[str] = None
     session_status: str = "open"
     origin_date: Optional[str] = None
+    # 'YYYY-MM-DD' of the day this debt was paid off (set on origin-session & payment-session views).
+    paid_on_date: Optional[str] = None
+    # True when viewing the ORIGINAL day where this nakladnoy arrived as debt and was later paid in another session.
+    is_settled_later_debt: bool = False
     created_by_name: Optional[str] = None
     paid_by_name: Optional[str] = None
     # Local 'YYYY-MM-DD HH:MM' when a debt was paid off (None for never-debt rows).

@@ -3496,24 +3496,32 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
     final isViewingPast = _viewedSessionSummary != null &&
         _viewedSessionSummary!.sessionId != _summary!.sessionId;
     final filtered = s.nakladnoys.where((n) {
-      if (_filterMode == 'cash' && (n.isDebt || n.paymentMethod != 'cash')) {
+      if (_filterMode == 'cash' &&
+          (n.isDebt || n.isSettledLaterDebt || n.paymentMethod != 'cash')) {
         return false;
       }
-      if (_filterMode == 'card' && (n.isDebt || n.paymentMethod != 'card')) {
+      if (_filterMode == 'card' &&
+          (n.isDebt || n.isSettledLaterDebt || n.paymentMethod != 'card')) {
         return false;
       }
       if (_filterMode == 'transfer' &&
-          (n.isDebt || n.paymentMethod != 'transfer')) {
+          (n.isDebt || n.isSettledLaterDebt || n.paymentMethod != 'transfer')) {
         return false;
       }
       if (_filterMode == 'kassa' &&
-          (n.isDebt || n.paymentMethod != 'kassa')) {
+          (n.isDebt || n.isSettledLaterDebt || n.paymentMethod != 'kassa')) {
         return false;
       }
       if (_filterMode == 'debt' && !n.isDebt) {
         return false;
       }
+      if (_filterMode == 'paid_later' && !n.isSettledLaterDebt) {
+        return false;
+      }
       if (_filterMode == 'old_debt' && !n.isOldDebtPayment) {
+        return false;
+      }
+      if (_filterMode == 'debt_flow' && !n.isAnyDebtFlow) {
         return false;
       }
       if (_searchQuery.isNotEmpty) {
@@ -3644,20 +3652,36 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
           // Filter & Sort Custom Dropdown Row
           Builder(builder: (context) {
             final cashCnt = s.nakladnoys
-                .where((n) => !n.isDebt && n.paymentMethod == 'cash')
+                .where((n) =>
+                    !n.isDebt &&
+                    !n.isSettledLaterDebt &&
+                    n.paymentMethod == 'cash')
                 .length;
             final cardCnt = s.nakladnoys
-                .where((n) => !n.isDebt && n.paymentMethod == 'card')
+                .where((n) =>
+                    !n.isDebt &&
+                    !n.isSettledLaterDebt &&
+                    n.paymentMethod == 'card')
                 .length;
             final transferCnt = s.nakladnoys
-                .where((n) => !n.isDebt && n.paymentMethod == 'transfer')
+                .where((n) =>
+                    !n.isDebt &&
+                    !n.isSettledLaterDebt &&
+                    n.paymentMethod == 'transfer')
                 .length;
             final kassaCnt = s.nakladnoys
-                .where((n) => !n.isDebt && n.paymentMethod == 'kassa')
+                .where((n) =>
+                    !n.isDebt &&
+                    !n.isSettledLaterDebt &&
+                    n.paymentMethod == 'kassa')
                 .length;
             final debtCnt = s.nakladnoys.where((n) => n.isDebt).length;
+            final paidLaterCnt =
+                s.nakladnoys.where((n) => n.isSettledLaterDebt).length;
             final oldDebtCnt =
                 s.nakladnoys.where((n) => n.isOldDebtPayment).length;
+            final debtFlowCnt =
+                s.nakladnoys.where((n) => n.isAnyDebtFlow).length;
 
             return Row(
               children: [
@@ -3666,7 +3690,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                     value: _filterMode,
                     compact: true,
                     labelText: "To'lov turi",
-                    sheetTitle: "To'lov turi bo'yicha filtrlash",
+                    sheetTitle: "To'lov turi va qarz jarayonlari",
                     options: [
                       CustomDropdownOption<String>(
                         value: 'all',
@@ -3710,20 +3734,40 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                       ),
                       CustomDropdownOption<String>(
                         value: 'debt',
-                        label: 'Qarzga',
+                        label: 'Qarzga (ochiq)',
+                        selectedLabel: 'Qarzga',
                         subtitle: "Hali to'lanmagan qarzlar",
                         icon: Icons.push_pin_rounded,
                         accentColor: AppTokens.debtAmber,
                         badge: '$debtCnt',
                       ),
                       CustomDropdownOption<String>(
+                        value: 'paid_later',
+                        label: "Qarz edi (to'landi)",
+                        selectedLabel: "Qarz edi → to'landi",
+                        subtitle: "Shu kungi qarz keyingi sanada to'langan",
+                        icon: Icons.task_alt_rounded,
+                        accentColor: AppTokens.brandOrchid,
+                        badge: '$paidLaterCnt',
+                      ),
+                      CustomDropdownOption<String>(
                         value: 'old_debt',
                         label: "Eski qarz to'landi",
                         selectedLabel: 'Eski qarzlar',
-                        subtitle: "Oldingi kunlar qarzi to'langan",
+                        subtitle: "Oldingi kunlar qarzi shu kuni to'langan",
                         icon: Icons.history_rounded,
-                        accentColor: AppTokens.brandOrchid,
+                        accentColor: AppTokens.debtAmber,
                         badge: '$oldDebtCnt',
+                      ),
+                      CustomDropdownOption<String>(
+                        value: 'debt_flow',
+                        label: 'Qarz jarayonlari (jami)',
+                        selectedLabel: 'Qarz jarayoni',
+                        subtitle:
+                            "Ochiq qarz + qarz edi (to'landi) + eski qarz to'lovi",
+                        icon: Icons.swap_horiz_rounded,
+                        accentColor: AppTokens.brand,
+                        badge: '$debtFlowCnt',
                       ),
                     ],
                     onChanged: (v) => setState(() => _filterMode = v),
@@ -3864,15 +3908,26 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
 
   Widget _buildNakladnoyMiniDashboard(StatusSummary s) {
     final naks = s.nakladnoys;
-    final cashCnt =
-        naks.where((n) => !n.isDebt && n.paymentMethod == 'cash').length;
-    final cardCnt =
-        naks.where((n) => !n.isDebt && n.paymentMethod == 'card').length;
-    final transferCnt =
-        naks.where((n) => !n.isDebt && n.paymentMethod == 'transfer').length;
-    final kassaCnt =
-        naks.where((n) => !n.isDebt && n.paymentMethod == 'kassa').length;
+    final cashCnt = naks
+        .where((n) =>
+            !n.isDebt && !n.isSettledLaterDebt && n.paymentMethod == 'cash')
+        .length;
+    final cardCnt = naks
+        .where((n) =>
+            !n.isDebt && !n.isSettledLaterDebt && n.paymentMethod == 'card')
+        .length;
+    final transferCnt = naks
+        .where((n) =>
+            !n.isDebt && !n.isSettledLaterDebt && n.paymentMethod == 'transfer')
+        .length;
+    final kassaCnt = naks
+        .where((n) =>
+            !n.isDebt && !n.isSettledLaterDebt && n.paymentMethod == 'kassa')
+        .length;
     final debtCnt = naks.where((n) => n.isDebt).length;
+    final paidLaterItems = naks.where((n) => n.isSettledLaterDebt).toList();
+    final paidLaterAmt =
+        paidLaterItems.fold<double>(0, (prev, elem) => prev + elem.amount);
 
     return Column(
       children: [
@@ -3936,6 +3991,17 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
             icon: Icons.storefront_rounded,
             color: AppTokens.brandSky,
             filterKey: 'kassa',
+          ),
+        ],
+        if (paidLaterItems.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _miniNakStatCard(
+            label: "Qarz edi (keyin to'landi)",
+            amount: paidLaterAmt,
+            count: paidLaterItems.length,
+            icon: Icons.task_alt_rounded,
+            color: AppTokens.brandOrchid,
+            filterKey: 'paid_later',
           ),
         ],
       ],
@@ -8072,7 +8138,10 @@ class _NakladnoyDetailSheetState extends State<NakladnoyDetailSheet> {
   int _photoCacheBust = 0;
 
   bool get _isReadOnly =>
-      widget.readOnly || !widget.api.canWrite || _cur.isClosedSession;
+      widget.readOnly ||
+      !widget.api.canWrite ||
+      _cur.isClosedSession ||
+      _cur.isSettledLaterDebt;
 
   @override
   void initState() {
@@ -8505,6 +8574,50 @@ class _NakladnoyDetailSheetState extends State<NakladnoyDetailSheet> {
                 ],
               ),
               const SizedBox(height: 10),
+              if (_cur.isSettledLaterDebt || _cur.isOldDebtPayment) ...[
+                Builder(builder: (context) {
+                  final accent = _cur.isSettledLaterDebt
+                      ? AppTokens.brandOrchid
+                      : AppTokens.debtAmber;
+                  final (bFg, bBg, bBorder) =
+                      AppTokens.semanticSurface(context, accent);
+                  final text = _cur.isSettledLaterDebt
+                      ? "Qarz edi: ${_cur.reportDate ?? ''} sanada qarzga olingan → ${_cur.paidOnDate ?? 'keyingi'} sanada ${_paymentMethodLabel(_cur)} orqali to'langan"
+                      : "Eski qarz to'lovi: ${_cur.originDate ?? ''} sanadagi qarz → ${_cur.paidOnDate ?? _cur.reportDate ?? ''} sanada ${_paymentMethodLabel(_cur)} orqali to'langan";
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: bBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: bBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _cur.isSettledLaterDebt
+                              ? Icons.task_alt_rounded
+                              : Icons.history_rounded,
+                          size: 18,
+                          color: bFg,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            text,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: bFg,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+                const SizedBox(height: 10),
+              ],
               if (!_isReadOnly &&
                   (_cur.createdByName != null ||
                       (_cur.paidByName != null && !_cur.isDebt))) ...[
@@ -16094,6 +16207,13 @@ class AmallarAllModeStatsCard extends StatelessWidget {
     required this.onSelectFilter,
   });
 
+  static String _shortDay(String? iso) {
+    if (iso == null || iso.isEmpty) return '';
+    final d = DateTime.tryParse(iso);
+    if (d == null) return iso;
+    return '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = isDarkCtx(context);
@@ -16113,13 +16233,31 @@ class AmallarAllModeStatsCard extends StatelessWidget {
     var kassaAmt = 0.0;
     var debtCnt = 0;
     var debtAmt = 0.0;
+    var paidLaterCnt = 0;
+    var paidLaterAmt = 0.0;
+    final paidLaterByDate = <String, (int, double)>{};
+    final oldByOriginDate = <String, (int, double)>{};
 
     for (final n in items) {
       if (n.isDebt) {
         debtCnt++;
         debtAmt += n.amount;
+      } else if (n.isSettledLaterDebt) {
+        paidLaterCnt++;
+        paidLaterAmt += n.amount;
+        final k = _shortDay(n.paidOnDate);
+        final key = k.isEmpty ? "keyin" : k;
+        final cur = paidLaterByDate[key] ?? (0, 0.0);
+        paidLaterByDate[key] = (cur.$1 + 1, cur.$2 + n.amount);
       } else {
         final isOld = n.isOldDebtPayment;
+        if (isOld) {
+          final ok = _shortDay(n.originDate);
+          if (ok.isNotEmpty) {
+            final cur = oldByOriginDate[ok] ?? (0, 0.0);
+            oldByOriginDate[ok] = (cur.$1 + 1, cur.$2 + n.amount);
+          }
+        }
         switch (n.paymentMethod) {
           case 'card':
             cardCnt++;
@@ -16161,7 +16299,12 @@ class AmallarAllModeStatsCard extends StatelessWidget {
 
     final oldTotalCnt = oldCashCnt + oldNonCashCnt;
     final oldTotalAmt = oldCashAmt + oldNonCashAmt;
-    final totalAmt = cashAmt + cardAmt + transferAmt + kassaAmt + debtAmt;
+    final totalAmt = cashAmt +
+        cardAmt +
+        transferAmt +
+        kassaAmt +
+        debtAmt +
+        paidLaterAmt;
     final allRows = <({
       String key,
       String label,
@@ -16209,6 +16352,14 @@ class AmallarAllModeStatsCard extends StatelessWidget {
         amount: debtAmt,
         color: AppTokens.debtAmber,
         icon: Icons.push_pin_rounded,
+      ),
+      (
+        key: 'paid_later',
+        label: "Qarz edi (to'landi)",
+        count: paidLaterCnt,
+        amount: paidLaterAmt,
+        color: AppTokens.brandOrchid,
+        icon: Icons.task_alt_rounded,
       ),
     ];
 
@@ -16331,6 +16482,8 @@ class AmallarAllModeStatsCard extends StatelessWidget {
                 AppTokens.semanticSurface(context, AppTokens.cashGreen);
             final (oldFg, _, _) =
                 AppTokens.semanticSurface(context, AppTokens.debtAmber);
+            final (paidLaterFg, _, _) =
+                AppTokens.semanticSurface(context, AppTokens.brandOrchid);
             final secondary = textSecondaryOf(context);
             final subBg = isDark
                 ? Colors.white.withValues(alpha: 0.04)
@@ -16390,7 +16543,7 @@ class AmallarAllModeStatsCard extends StatelessWidget {
                     if (onTap != null) ...[
                       const SizedBox(width: 2),
                       Icon(Icons.chevron_right_rounded,
-                          size: 14, color: oldFg),
+                          size: 14, color: valueColor ?? oldFg),
                     ],
                   ],
                 ),
@@ -16405,6 +16558,13 @@ class AmallarAllModeStatsCard extends StatelessWidget {
                 child: row,
               );
             }
+
+            final oldOriginsText = oldByOriginDate.entries
+                .map((e) => '${e.key} qarzi: ${e.value.$1} ta (${formatUzs(e.value.$2)})')
+                .join(' • ');
+            final paidLaterDatesText = paidLaterByDate.entries
+                .map((e) => "${e.key} da to'landi: ${e.value.$1} ta (${formatUzs(e.value.$2)})")
+                .join(' • ');
 
             return Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -16444,6 +16604,42 @@ class AmallarAllModeStatsCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (oldOriginsText.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 13, bottom: 2),
+                      child: Text(
+                        '↳ $oldOriginsText',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: secondary,
+                          fontFeatures: AppTokens.tabularNums,
+                        ),
+                      ),
+                    ),
+                  if (paidLaterCnt > 0) ...[
+                    statRow(
+                      dotColor: AppTokens.brandOrchid,
+                      label: "Qarz edi → keyin to'landi",
+                      value: '$paidLaterCnt ta • ${formatUzs(paidLaterAmt)}',
+                      labelColor: paidLaterFg,
+                      valueColor: paidLaterFg,
+                      onTap: () => onSelectFilter('paid_later'),
+                    ),
+                    if (paidLaterDatesText.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 13, bottom: 2),
+                        child: Text(
+                          '↳ $paidLaterDatesText',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: secondary,
+                            fontFeatures: AppTokens.tabularNums,
+                          ),
+                        ),
+                      ),
+                  ],
                   Divider(height: 10, thickness: 0.8, color: subBorder),
                   statRow(
                     dotColor: AppTokens.cashGreen,

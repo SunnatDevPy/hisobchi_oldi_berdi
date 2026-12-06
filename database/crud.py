@@ -100,6 +100,10 @@ class SessionSummary:
     payment_breakdown: dict = field(default_factory=dict)
     # {payment_id: origin report_date} for paid nakladnoys that came from an earlier day's debt.
     payment_origin: Dict[int, str] = field(default_factory=dict)
+    # Debts originally received in THIS session that were later paid in a subsequent session.
+    settled_later_nakladnoys: List[NakladnoyPayment] = field(default_factory=list)
+    # {payment_id: paid_on report_date} for settled_later_nakladnoys.
+    settled_later_paid_dates: Dict[int, str] = field(default_factory=dict)
 
 
 _DEBT_PAID_TAG_RE = re.compile(r"Qarz \((\d{4}-\d{2}-\d{2})\) to'landi")
@@ -107,9 +111,15 @@ _PARTIAL_PAY_RE = re.compile(r"Qisman to'lov \(#(\d+) qarzidan\)")
 
 
 def _nakladnoy_origin_date(
-    n: NakladnoyPayment, report_date: str, parent_dates: Dict[int, str]
+    n: NakladnoyPayment,
+    report_date: str,
+    parent_dates: Dict[int, str],
+    origin_session_dates: Optional[Dict[int, str]] = None,
 ) -> str:
     """Return the report_date of the day this nakladnoy (debt) was originally received."""
+    osid = getattr(n, "origin_session_id", None)
+    if osid is not None and origin_session_dates and int(osid) in origin_session_dates:
+        return origin_session_dates[int(osid)]
     note = n.note or ""
     m = _DEBT_PAID_TAG_RE.search(note)
     if m:
@@ -127,6 +137,9 @@ def build_payment_breakdown(
     debt_naks: List[NakladnoyPayment],
     expense_today: float,
     parent_dates: Optional[Dict[int, str]] = None,
+    origin_session_dates: Optional[Dict[int, str]] = None,
+    settled_later_naks: Optional[List[NakladnoyPayment]] = None,
+    settled_later_paid_dates: Optional[Dict[int, str]] = None,
 ) -> Tuple[dict, Dict[int, str]]:
     """Split a session's payments into today's nakladnoys vs. earlier days' debts paid today.
 
@@ -134,6 +147,9 @@ def build_payment_breakdown(
     Returns ``(breakdown, origin_map)`` where origin_map lists only old-debt payment ids.
     """
     parent_dates = parent_dates or {}
+    origin_session_dates = origin_session_dates or {}
+    settled_later_naks = settled_later_naks or []
+    settled_later_paid_dates = settled_later_paid_dates or {}
     origin_map: Dict[int, str] = {}
     today_cash = {"count": 0, "total": 0.0}
     today_noncash = {"count": 0, "total": 0.0}
@@ -141,9 +157,14 @@ def build_payment_breakdown(
     old_cash_total = old_noncash_total = 0.0
 
     for n, is_cash in [(x, True) for x in cash_naks] + [(x, False) for x in noncash_naks]:
-        origin = _nakladnoy_origin_date(n, report_date, parent_dates)
+        origin = _nakladnoy_origin_date(n, report_date, parent_dates, origin_session_dates)
+        osid = getattr(n, "origin_session_id", None)
+        sid = getattr(n, "session_id", None)
+        is_from_prev_session = origin < report_date or (
+            osid is not None and sid is not None and int(osid) != int(sid)
+        )
         amt = float(n.amount or 0)
-        if origin < report_date:
+        if is_from_prev_session:
             origin_map[int(n.id)] = origin
             g = groups.setdefault(
                 origin, {"date": origin, "count": 0, "total": 0.0, "cash_total": 0.0, "items": []}
@@ -169,6 +190,29 @@ def build_payment_breakdown(
             bucket["count"] += 1
             bucket["total"] += amt
 
+    settled_groups_map: Dict[str, dict] = {}
+    settled_total = 0.0
+    for sn in settled_later_naks:
+        paid_dt = settled_later_paid_dates.get(int(sn.id), "")
+        amt = float(sn.amount or 0)
+        settled_total += amt
+        sg = settled_groups_map.setdefault(
+            paid_dt,
+            {"date": paid_dt, "count": 0, "total": 0.0, "items": []},
+        )
+        sg["count"] += 1
+        sg["total"] += amt
+        sg["items"].append(
+            {
+                "id": int(sn.id),
+                "supplier": sn.supplier_name,
+                "amount": amt,
+                "method": normalize_payment_method(getattr(sn, "payment_method", "cash")),
+                "partial": bool(_PARTIAL_PAY_RE.search(sn.note or "")),
+            }
+        )
+    settled_groups = sorted(settled_groups_map.values(), key=lambda g: g["date"])
+
     old_groups = sorted(groups.values(), key=lambda g: g["date"], reverse=True)
     old_count = sum(g["count"] for g in old_groups)
     new_debt_total = sum(float(n.amount or 0) for n in debt_naks)
@@ -184,6 +228,11 @@ def build_payment_breakdown(
             "groups": old_groups,
         },
         "new_debts": {"count": len(debt_naks), "total": new_debt_total},
+        "settled_later": {
+            "count": len(settled_later_naks),
+            "total": settled_total,
+            "groups": settled_groups,
+        },
         "expense": float(expense_today or 0),
         "cash_out_total": cash_out_total,
     }
@@ -630,12 +679,63 @@ async def compute_session_summary(
     if parent_ids:
         rows = (
             await db.execute(
-                select(NakladnoyPayment.id, DailyCashSession.report_date)
+                select(
+                    NakladnoyPayment.id,
+                    NakladnoyPayment.origin_session_id,
+                    DailyCashSession.report_date,
+                )
                 .join(DailyCashSession, DailyCashSession.id == NakladnoyPayment.session_id)
                 .where(NakladnoyPayment.id.in_(parent_ids))
             )
         ).all()
-        parent_dates = {int(pid): rd for pid, rd in rows}
+        extra_orig_sids = {int(osid) for _, osid, _ in rows if osid is not None}
+        extra_orig_dates: Dict[int, str] = {}
+        if extra_orig_sids:
+            extra_rows = (
+                await db.execute(
+                    select(DailyCashSession.id, DailyCashSession.report_date).where(
+                        DailyCashSession.id.in_(extra_orig_sids)
+                    )
+                )
+            ).all()
+            extra_orig_dates = {int(sid): str(rd) for sid, rd in extra_rows}
+        for pid, posid, rd in rows:
+            parent_dates[int(pid)] = (
+                extra_orig_dates.get(int(posid), str(rd)) if posid is not None else str(rd)
+            )
+
+    origin_sids = {
+        int(n.origin_session_id)
+        for n in [*nakladnoys, *noncash_nakladnoys]
+        if getattr(n, "origin_session_id", None) is not None
+    }
+    origin_session_dates: Dict[int, str] = {}
+    if origin_sids:
+        os_rows = (
+            await db.execute(
+                select(DailyCashSession.id, DailyCashSession.report_date).where(
+                    DailyCashSession.id.in_(origin_sids)
+                )
+            )
+        ).all()
+        origin_session_dates = {int(sid): str(rd) for sid, rd in os_rows}
+
+    settled_rows = (
+        await db.execute(
+            select(NakladnoyPayment, DailyCashSession.report_date)
+            .join(DailyCashSession, DailyCashSession.id == NakladnoyPayment.session_id)
+            .where(
+                NakladnoyPayment.origin_session_id == session_id,
+                NakladnoyPayment.session_id != session_id,
+                NakladnoyPayment.status == "confirmed",
+                NakladnoyPayment.is_debt.is_(False),
+            )
+            .order_by(NakladnoyPayment.id)
+        )
+    ).all()
+    settled_later_naks = [row[0] for row in settled_rows]
+    settled_later_paid_dates = {int(row[0].id): str(row[1]) for row in settled_rows}
+
     breakdown, origin_map = build_payment_breakdown(
         sess.report_date,
         nakladnoys,
@@ -643,6 +743,9 @@ async def compute_session_summary(
         debt_nakladnoys,
         expense_today,
         parent_dates,
+        origin_session_dates=origin_session_dates,
+        settled_later_naks=settled_later_naks,
+        settled_later_paid_dates=settled_later_paid_dates,
     )
 
     return SessionSummary(
@@ -670,6 +773,8 @@ async def compute_session_summary(
         reconciliations=recs,
         payment_breakdown=breakdown,
         payment_origin=origin_map,
+        settled_later_nakladnoys=settled_later_naks,
+        settled_later_paid_dates=settled_later_paid_dates,
     )
 
 
@@ -1071,6 +1176,15 @@ async def mark_nakladnoy_as_debt(
     payment = await db.get(NakladnoyPayment, payment_id)
     if payment is None or payment.status == "deleted":
         return None
+    prev_sid = int(payment.session_id)
+    orig_sid = getattr(payment, "origin_session_id", None)
+    if orig_sid is not None and int(orig_sid) != prev_sid:
+        payment.session_id = int(orig_sid)
+        payment.origin_session_id = None
+        if payment.note:
+            cleaned = re.sub(r"\s*\|\s*Qarz \(\d{4}-\d{2}-\d{2}\) to'landi", "", payment.note)
+            cleaned = re.sub(r"^Qarz \(\d{4}-\d{2}-\d{2}\) to'landi\s*\|?\s*", "", cleaned)
+            payment.note = cleaned.strip(" |")
     payment.status = "confirmed"
     payment.is_debt = True
     payment.payment_method = "cash"
@@ -1087,7 +1201,9 @@ async def mark_nakladnoy_as_debt(
         f"{payment.supplier_name} / {payment.amount:.0f}",
         user_id=user_id,
     )
-    await _sync_session_expected_cash(db, payment.session_id)
+    await _sync_session_expected_cash(db, prev_sid)
+    if int(payment.session_id) != prev_sid:
+        await _sync_session_expected_cash(db, int(payment.session_id))
     return payment
 
 
@@ -1121,8 +1237,14 @@ async def mark_nakladnoy_as_paid(
         payment.note = f"{cur_note} | {part_tag}".strip(" |")
 
         active_sess = await get_or_create_open_session(db)
+        parent_orig_sid = (
+            int(payment.origin_session_id)
+            if getattr(payment, "origin_session_id", None) is not None
+            else int(payment.session_id)
+        )
         paid_entry = NakladnoyPayment(
             session_id=active_sess.id,
+            origin_session_id=parent_orig_sid if parent_orig_sid != int(active_sess.id) else None,
             supplier_name=payment.supplier_name,
             amount=pay_amt,
             original_amount=pay_amt,
@@ -1159,6 +1281,8 @@ async def mark_nakladnoy_as_paid(
     if orig_sess is not None and orig_sess.status == "closed":
         active_sess = await get_or_create_open_session(db)
         if active_sess.id != payment.session_id:
+            if getattr(payment, "origin_session_id", None) is None:
+                payment.origin_session_id = int(payment.session_id)
             payment.session_id = active_sess.id
             tag_note = f"Qarz ({orig_sess.report_date}) to'landi"
             cur_note = (payment.note or "").strip()

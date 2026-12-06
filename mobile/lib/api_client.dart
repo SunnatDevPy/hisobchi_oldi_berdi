@@ -100,6 +100,12 @@ class NakladnoyItem {
   /// Report date (YYYY-MM-DD) of the earlier day this paid nakladnoy's debt came from; null for today's.
   final String? originDate;
 
+  /// Report date (YYYY-MM-DD) of the day this debt was paid off.
+  final String? paidOnDate;
+
+  /// True when viewing the original session where this nakladnoy arrived as debt and was paid in a later session.
+  final bool isSettledLaterDebt;
+
   /// Who sent this nakladnoy, and who later paid it off if it was a debt.
   final String? createdByName;
   final String? paidByName;
@@ -108,7 +114,9 @@ class NakladnoyItem {
   final String? paidAt;
 
   bool get isClosedSession => sessionStatus == 'closed';
-  bool get isOldDebtPayment => originDate != null && originDate!.isNotEmpty;
+  bool get isOldDebtPayment =>
+      !isSettledLaterDebt && originDate != null && originDate!.isNotEmpty;
+  bool get isAnyDebtFlow => isDebt || isOldDebtPayment || isSettledLaterDebt;
 
   const NakladnoyItem({
     required this.id,
@@ -130,6 +138,8 @@ class NakladnoyItem {
     this.reportDate,
     this.sessionStatus = 'open',
     this.originDate,
+    this.paidOnDate,
+    this.isSettledLaterDebt = false,
     this.createdByName,
     this.paidByName,
     this.paidAt,
@@ -154,7 +164,9 @@ class NakladnoyItem {
         timeHm: (j['time_hm'] ?? '').toString(),
         reportDate: j['report_date']?.toString(),
         sessionStatus: (j['session_status'] ?? 'open').toString(),
-        originDate: j['origin_date']?.toString(),
+        originDate: _optName(j['origin_date']),
+        paidOnDate: _optName(j['paid_on_date']),
+        isSettledLaterDebt: j['is_settled_later_debt'] == true,
         createdByName: _optName(j['created_by_name']),
         paidByName: _optName(j['paid_by_name']),
         paidAt: _optName(j['paid_at']),
@@ -224,6 +236,9 @@ class PaymentBreakdown {
   final List<OldDebtDayGroup> oldDebtGroups;
   final int newDebtCount;
   final double newDebtTotal;
+  final int settledLaterCount;
+  final double settledLaterTotal;
+  final List<OldDebtDayGroup> settledLaterGroups;
   final double expense;
   final double cashOutTotal;
 
@@ -238,6 +253,9 @@ class PaymentBreakdown {
     this.oldDebtGroups = const [],
     this.newDebtCount = 0,
     this.newDebtTotal = 0,
+    this.settledLaterCount = 0,
+    this.settledLaterTotal = 0,
+    this.settledLaterGroups = const [],
     this.expense = 0,
     this.cashOutTotal = 0,
   });
@@ -246,6 +264,7 @@ class PaymentBreakdown {
       todayCashCount == 0 &&
       oldDebtCount == 0 &&
       newDebtCount == 0 &&
+      settledLaterCount == 0 &&
       expense == 0 &&
       todayNoncashCount == 0;
 
@@ -257,7 +276,7 @@ class PaymentBreakdown {
         ((x[k] as num?) ?? 0).toDouble();
     int i(Map<String, dynamic> x, String k) => ((x[k] as num?) ?? 0).toInt();
     final tc = m('today_cash'), tn = m('today_noncash');
-    final old = m('old_debts'), nd = m('new_debts');
+    final old = m('old_debts'), nd = m('new_debts'), sl = m('settled_later');
     return PaymentBreakdown(
       todayCashCount: i(tc, 'count'),
       todayCashTotal: d(tc, 'total'),
@@ -271,6 +290,11 @@ class PaymentBreakdown {
           .toList(),
       newDebtCount: i(nd, 'count'),
       newDebtTotal: d(nd, 'total'),
+      settledLaterCount: i(sl, 'count'),
+      settledLaterTotal: d(sl, 'total'),
+      settledLaterGroups: ((sl['groups'] as List?) ?? const [])
+          .map((e) => OldDebtDayGroup.fromJson(e as Map<String, dynamic>))
+          .toList(),
       expense: d(raw, 'expense'),
       cashOutTotal: d(raw, 'cash_out_total'),
     );

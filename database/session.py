@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from datetime import datetime, timezone
 from typing import Tuple
 
 from sqlalchemy import Numeric, inspect, select, text
@@ -116,6 +118,10 @@ def upgrade_existing_schema(sync_conn: Connection) -> None:
             sync_conn.execute(
                 text("ALTER TABLE nakladnoy_payments ADD COLUMN paid_by_name VARCHAR(128)")
             )
+        if "origin_session_id" not in cols:
+            sync_conn.execute(
+                text("ALTER TABLE nakladnoy_payments ADD COLUMN origin_session_id INTEGER")
+            )
         indexes = {ix["name"] for ix in inspector.get_indexes("nakladnoy_payments")}
         if "ix_nakladnoy_payments_photo_unique_id" not in indexes:
             sync_conn.execute(
@@ -136,6 +142,13 @@ def upgrade_existing_schema(sync_conn: Connection) -> None:
                 text(
                     "CREATE INDEX IF NOT EXISTS ix_nakladnoy_payments_payment_method "
                     "ON nakladnoy_payments (payment_method)"
+                )
+            )
+        if "ix_nakladnoy_payments_origin_session_id" not in indexes:
+            sync_conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_nakladnoy_payments_origin_session_id "
+                    "ON nakladnoy_payments (origin_session_id)"
                 )
             )
 
@@ -201,6 +214,94 @@ def upgrade_existing_schema(sync_conn: Connection) -> None:
                 "AND a.user_id IS NOT NULL ORDER BY a.id DESC LIMIT 1) "
                 "WHERE paid_by IS NULL AND is_debt = FALSE"
             )
+        )
+
+    if "nakladnoy_payments" in tables and "daily_cash_sessions" in tables:
+        _backfill_origin_session_ids(sync_conn)
+
+
+_BACKFILL_DEBT_TAG_RE = re.compile(r"Qarz \((\d{4}-\d{2}-\d{2})\) to'landi")
+_BACKFILL_PARTIAL_RE = re.compile(r"Qisman to'lov \(#(\d+) qarzidan\)")
+
+
+def _as_utc_comparable(val: object) -> datetime | None:
+    if val is None:
+        return None
+    if isinstance(val, str):
+        try:
+            dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    elif isinstance(val, datetime):
+        dt = val
+    else:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _backfill_origin_session_ids(sync_conn: Connection) -> None:
+    """Backfill origin_session_id for historical cross-day debt payments."""
+    candidates = sync_conn.execute(
+        text(
+            "SELECT id, session_id, note, created_at FROM nakladnoy_payments "
+            "WHERE origin_session_id IS NULL AND note IS NOT NULL "
+            "AND (note LIKE '%Qarz (%' OR note LIKE '%qarzidan)%')"
+        )
+    ).fetchall()
+    if not candidates:
+        return
+
+    sessions = sync_conn.execute(
+        text("SELECT id, report_date, created_at, closed_at FROM daily_cash_sessions ORDER BY id")
+    ).fetchall()
+    by_date: dict[str, list[tuple[int, datetime | None, datetime | None]]] = {}
+    for sid, rdate, c_at, cl_at in sessions:
+        by_date.setdefault(str(rdate), []).append(
+            (int(sid), _as_utc_comparable(c_at), _as_utc_comparable(cl_at))
+        )
+
+    updates: list[dict[str, int]] = []
+    for nid, cur_sid, note_val, created_val in candidates:
+        note_str = str(note_val or "")
+        cur_sid_int = int(cur_sid)
+        m = _BACKFILL_DEBT_TAG_RE.search(note_str)
+        if m:
+            orig_date = m.group(1)
+            opts = [s for s in by_date.get(orig_date, []) if s[0] != cur_sid_int]
+            if not opts:
+                continue
+            nak_ts = _as_utc_comparable(created_val)
+            chosen_sid: int | None = None
+            if nak_ts is not None:
+                for sid_opt, s_open, s_close in opts:
+                    if s_open is not None and nak_ts >= s_open:
+                        if s_close is None or nak_ts <= s_close:
+                            chosen_sid = sid_opt
+                            break
+            if chosen_sid is None:
+                earlier = [s[0] for s in opts if s[0] < cur_sid_int]
+                chosen_sid = earlier[-1] if earlier else opts[-1][0]
+            updates.append({"nid": int(nid), "osid": int(chosen_sid)})
+            continue
+
+        mp = _BACKFILL_PARTIAL_RE.search(note_str)
+        if mp:
+            parent_id = int(mp.group(1))
+            prow = sync_conn.execute(
+                text("SELECT session_id, origin_session_id FROM nakladnoy_payments WHERE id = :pid"),
+                {"pid": parent_id},
+            ).fetchone()
+            if prow is not None:
+                parent_orig = int(prow[1]) if prow[1] is not None else int(prow[0])
+                if parent_orig != cur_sid_int:
+                    updates.append({"nid": int(nid), "osid": parent_orig})
+
+    for upd in updates:
+        sync_conn.execute(
+            text("UPDATE nakladnoy_payments SET origin_session_id = :osid WHERE id = :nid"),
+            upd,
         )
 
 

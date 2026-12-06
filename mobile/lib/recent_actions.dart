@@ -69,6 +69,20 @@ List<RecentAction> buildRecentActions(StatusSummary s, {int limit = 5}) {
         nakladnoy: n,
         order: n.id,
       ));
+    } else if (n.isSettledLaterDebt) {
+      final pd = n.paidOnDate != null && n.paidOnDate!.isNotEmpty
+          ? _dayMonth(n.paidOnDate!)
+          : '';
+      out.add(RecentAction(
+        kind: RecentKind.debtTaken,
+        at: n.createdAt,
+        title: 'Nakladnoy — ${n.supplierName}',
+        detail: pd.isNotEmpty ? "qarz edi · $pd to'landi" : "qarz edi · to'landi",
+        who: n.createdByName,
+        amount: n.amount,
+        nakladnoy: n,
+        order: n.id,
+      ));
     } else {
       final method = _methodTitles[n.paymentMethod];
       out.add(RecentAction(

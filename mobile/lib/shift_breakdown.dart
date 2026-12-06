@@ -198,6 +198,21 @@ class _PaymentBreakdownCardState extends State<PaymentBreakdownCard> {
                   "${b.newDebtCount} ta · barcha ochiq qarzlar: ${s.allUnpaidDebtCount} ta — ${formatUzs(s.allUnpaidDebtTotal)}",
               amount: b.newDebtTotal,
             ),
+            if (b.settledLaterCount > 0) ...[
+              const SizedBox(height: 8),
+              _infoTile(
+                context,
+                base: AppTokens.brandOrchid,
+                title: "Qarz edi · keyin to'landi",
+                subtitle: [
+                  '${b.settledLaterCount} ta',
+                  for (final g in b.settledLaterGroups)
+                    if (g.date.isNotEmpty)
+                      "${shortDayLabel(g.date)} da (${g.count} ta)",
+                ].join(' · '),
+                amount: b.settledLaterTotal,
+              ),
+            ],
             if (s.totalCardSpent + s.totalTransferSpent + s.totalKassaSpent >
                 0) ...[
               const SizedBox(height: 8),
@@ -578,10 +593,16 @@ class _SelectionSumSheetState extends State<SelectionSumSheet> {
   }
 
   _CalcRow _nakRow(String prefix, NakladnoyItem n) {
-    final bucket = n.isDebt ? 'debt' : n.paymentMethod;
-    final origin = n.isOldDebtPayment
-        ? ' · ${shortDayLabel(n.originDate!, reportDate: widget.summary.reportDate)} qarzi'
-        : '';
+    final bucket = n.isDebt
+        ? 'debt'
+        : (n.isSettledLaterDebt ? 'paid_later' : n.paymentMethod);
+    final origin = n.isSettledLaterDebt
+        ? (n.paidOnDate != null && n.paidOnDate!.isNotEmpty
+            ? " · ${shortDayLabel(n.paidOnDate!)} da to'landi"
+            : " · keyin to'landi")
+        : (n.isOldDebtPayment
+            ? ' · ${shortDayLabel(n.originDate!, reportDate: widget.summary.reportDate)} qarzi'
+            : '');
     final dayPart = prefix == 'q' && (n.reportDate ?? '').isNotEmpty
         ? '${shortDayLabel(n.reportDate!)} dan · '
         : '';
@@ -591,8 +612,16 @@ class _SelectionSumSheetState extends State<SelectionSumSheet> {
       meta: '$dayPart${n.displayNum} · ${n.timeHm}$origin',
       amount: n.amount,
       bucket: bucket,
-      color: _methodColor(n.paymentMethod, n.isDebt),
-      chip: n.isDebt ? 'Qarz' : _methodLabel(n.paymentMethod),
+      color: n.isSettledLaterDebt
+          ? AppTokens.brandOrchid
+          : _methodColor(n.paymentMethod, n.isDebt),
+      chip: n.isDebt
+          ? 'Qarz'
+          : (n.isSettledLaterDebt
+              ? (n.paidOnDate != null && n.paidOnDate!.isNotEmpty
+                  ? 'Qarz · ${shortDayLabel(n.paidOnDate!)}'
+                  : 'Qarz edi')
+              : _methodLabel(n.paymentMethod)),
     );
   }
 
@@ -616,7 +645,8 @@ class _SelectionSumSheetState extends State<SelectionSumSheet> {
       case CalcSource.given:
         return [
           for (final n in s.nakladnoys.reversed)
-            if (!n.isDebt && n.paymentMethod == 'cash') _nakRow('g', n),
+            if (!n.isDebt && !n.isSettledLaterDebt && n.paymentMethod == 'cash')
+              _nakRow('g', n),
           for (final t in s.cashTransactions)
             if (t.sourceType == 'expense')
               _CalcRow(

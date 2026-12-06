@@ -3478,9 +3478,37 @@ class NakladnoyListCard extends StatelessWidget {
     this.onQuickPay,
   });
 
+  static String _shortDm(String? iso) {
+    if (iso == null || iso.isEmpty) return '';
+    final d = DateTime.tryParse(iso);
+    if (d == null) return iso;
+    return '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}';
+  }
+
+  static String _pmTitle(String pm) {
+    switch (pm) {
+      case 'card':
+        return 'Karta';
+      case 'transfer':
+        return "O'tkazma";
+      case 'kassa':
+        return 'Kassa';
+      default:
+        return 'Naqd';
+    }
+  }
+
   (String, IconData, Color) _badgeSpec() {
     if (item.isDebt) {
       return ('Qarzga', Icons.push_pin_rounded, AppTokens.debtAmber);
+    }
+    if (item.isSettledLaterDebt) {
+      final pd = _shortDm(item.paidOnDate);
+      return (
+        pd.isNotEmpty ? 'Qarz edi · $pd' : "Qarz edi · to'landi",
+        Icons.task_alt_rounded,
+        AppTokens.brandOrchid,
+      );
     }
     switch (item.paymentMethod) {
       case 'card':
@@ -3608,16 +3636,44 @@ class NakladnoyListCard extends StatelessWidget {
                                     crossAxisAlignment:
                                         WrapCrossAlignment.center,
                                     children: [
+                                      if (item.isSettledLaterDebt)
+                                        Builder(builder: (context) {
+                                          final (sFg, sBg, _) =
+                                              AppTokens.semanticSurface(
+                                                  context, AppTokens.brandOrchid);
+                                          final pd = _shortDm(item.paidOnDate);
+                                          final pm = _pmTitle(item.paymentMethod);
+                                          final label = pd.isNotEmpty
+                                              ? "Qarz edi → $pd da to'landi ($pm)"
+                                              : "Qarz edi → to'landi ($pm)";
+                                          return Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 7, vertical: 1.5),
+                                            decoration: BoxDecoration(
+                                              color: sBg,
+                                              borderRadius:
+                                                  BorderRadius.circular(99),
+                                            ),
+                                            child: Text(
+                                              label,
+                                              style: TextStyle(
+                                                fontSize: 11.2,
+                                                fontWeight: FontWeight.w800,
+                                                color: sFg,
+                                              ),
+                                            ),
+                                          );
+                                        }),
                                       if (item.isOldDebtPayment)
                                         Builder(builder: (context) {
                                           final (oFg, oBg, _) =
                                               AppTokens.semanticSurface(
                                                   context, AppTokens.debtAmber);
-                                          final od = DateTime.tryParse(
-                                              item.originDate!);
-                                          final label = od == null
-                                              ? item.originDate!
-                                              : '${od.day.toString().padLeft(2, '0')}.${od.month.toString().padLeft(2, '0')}';
+                                          final origLbl = _shortDm(item.originDate);
+                                          final paidLbl = _shortDm(item.paidOnDate);
+                                          final label = paidLbl.isNotEmpty
+                                              ? "$origLbl qarzi → $paidLbl to'landi"
+                                              : '$origLbl qarzi';
                                           return Container(
                                             padding: const EdgeInsets.symmetric(
                                                 horizontal: 7, vertical: 1),
@@ -3627,7 +3683,7 @@ class NakladnoyListCard extends StatelessWidget {
                                                   BorderRadius.circular(99),
                                             ),
                                             child: Text(
-                                              '$label qarzi',
+                                              label,
                                               style: TextStyle(
                                                 fontSize: 11.5,
                                                 fontWeight: FontWeight.w800,
