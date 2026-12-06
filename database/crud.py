@@ -682,16 +682,97 @@ async def add_cash_transaction(
     created_by: Optional[int] = None,
     created_by_name: Optional[str] = None,
 ) -> CashTransaction:
-    """Record a cash-in, kassa debt, or kassa repayment transaction in the active session."""
+    """Record a cash-in, kassa debt, or kassa repayment transaction in the active session.
+
+    When ``source_type == 'kassa_repay'``, any outstanding nakladnoys paid via ``kassa``
+    that fit within the repayment amount are automatically converted to ``cash`` (Naqd)
+    and deducted from the repayment transaction so balances never double-deduct.
+    """
     if session_id is None:
         sess = await get_or_create_open_session(db)
         session_id = sess.id
+    else:
+        sess = await db.get(DailyCashSession, session_id)
     staff_name = (
         await resolve_staff_name(db, created_by, created_by_name) if created_by else None
     )
+
+    remaining_amount = float(amount)
+    converted_naks: List[NakladnoyPayment] = []
+    converted_total = 0.0
+    touched_sessions: set[int] = {int(session_id)}
+
+    if source_type == "kassa_repay" and remaining_amount > 0.5:
+        kassa_naks = list(
+            (
+                await db.scalars(
+                    select(NakladnoyPayment)
+                    .where(
+                        NakladnoyPayment.status == "confirmed",
+                        NakladnoyPayment.is_debt.is_(False),
+                        NakladnoyPayment.payment_method == "kassa",
+                    )
+                    .order_by(NakladnoyPayment.id)
+                )
+            ).all()
+        )
+        now_utc_ts = datetime.now(timezone.utc)
+        for nak in kassa_naks:
+            nak_amt = float(nak.amount or 0.0)
+            if nak_amt <= 0 or nak_amt > remaining_amount + 0.5:
+                continue
+            orig_sid = int(nak.session_id)
+            if orig_sid != int(session_id):
+                orig_sess = await db.get(DailyCashSession, orig_sid)
+                if orig_sess is not None and orig_sess.status == "closed":
+                    nak.session_id = int(session_id)
+                    tag_note = f"Kassa ({orig_sess.report_date}) qaytarildi"
+                    cur_note = (nak.note or "").strip()
+                    if tag_note not in cur_note:
+                        nak.note = f"{cur_note} | {tag_note}".strip(" |")
+                touched_sessions.add(orig_sid)
+            nak.payment_method = "cash"
+            nak.paid_at = now_utc_ts
+            remaining_amount -= nak_amt
+            converted_total += nak_amt
+            converted_naks.append(nak)
+
+        if converted_naks:
+            await log_action(
+                db,
+                "kassa_repay_convert",
+                "cash",
+                int(session_id),
+                f"{len(converted_naks)} ta kassa nakladnoy ({converted_total:.0f} so'm) Naqd ga o'tkazildi",
+                user_id=created_by,
+            )
+
+        if remaining_amount < 0.5:
+            await db.commit()
+            for sid in touched_sessions:
+                await _sync_session_expected_cash(db, sid)
+            conv_note = (
+                f"{note.strip()} | {len(converted_naks)} ta kassa nakladnoy Naqd ga o'tdi"
+                if note.strip()
+                else f"{len(converted_naks)} ta kassa nakladnoy Naqd ga o'tdi"
+            )
+            virtual_tx = CashTransaction(
+                id=0,
+                session_id=int(session_id),
+                amount=float(amount),
+                source_type=source_type,
+                note=conv_note,
+                is_deleted=False,
+                created_at=datetime.now(timezone.utc),
+                created_by=int(created_by) if created_by else None,
+                created_by_name=staff_name,
+            )
+            virtual_tx._converted_nakladnoys = converted_naks  # type: ignore[attr-defined]
+            return virtual_tx
+
     tx = CashTransaction(
         session_id=session_id,
-        amount=float(amount),
+        amount=round(remaining_amount, 2),
         source_type=source_type,
         note=note.strip(),
         is_deleted=False,
@@ -701,7 +782,9 @@ async def add_cash_transaction(
     db.add(tx)
     await db.commit()
     await db.refresh(tx)
-    await _sync_session_expected_cash(db, session_id)
+    for sid in touched_sessions:
+        await _sync_session_expected_cash(db, sid)
+    tx._converted_nakladnoys = converted_naks  # type: ignore[attr-defined]
     return tx
 
 

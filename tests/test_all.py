@@ -4506,18 +4506,35 @@ def test_nakladnoy_kassa_payment_preserves_balance_and_adds_kassa_debt(tmp_path,
                     xls = build_session_excel(summ)
                     assert len(xls) > 1000
 
-                # 6. Repay 600,000 to Kassa => expected_cash drops to 400,000 and kassa debt becomes 0
+                # 6. Also borrow 100,000 manual kassa_debt (total Kassa debt = 700,000; expected_cash = 1,100,000)
+                r_kd = await client.post(
+                    "/cash",
+                    json={"amount": 100_000, "source_type": "kassa_debt", "note": "Mayda pul"},
+                    headers=headers,
+                )
+                assert r_kd.status_code == 200
+                st3b = (await client.get("/status", headers=headers)).json()
+                assert st3b["expected_cash"] == 1_100_000.0
+                assert st3b["total_kassa_debt_outstanding"] == 700_000.0
+
+                # 7. Repay full 700,000 to Kassa => both kassa nakladnoys (450k + 150k) auto-convert to 'cash',
+                # remaining 100,000 settles manual kassa_debt, expected_cash drops to 400,000, kassa debt becomes 0!
                 r_rep = await client.post(
                     "/cash",
-                    json={"amount": 600_000, "source_type": "kassa_repay", "note": "Kassaga qaytarildi"},
+                    json={"amount": 700_000, "source_type": "kassa_repay", "note": "Kassaga qaytarildi"},
                     headers=headers,
                 )
                 assert r_rep.status_code == 200
                 st4 = (await client.get("/status", headers=headers)).json()
                 assert st4["expected_cash"] == 400_000.0
                 assert st4["total_kassa_debt_outstanding"] == 0.0
+                assert st4["total_kassa_spent"] == 0.0
+                assert st4["total_nakladnoy_spent"] == 600_000.0
+                assert st4["kassa_repay_today"] == 100_000.0
+                nafis_after = next(n for n in st4["nakladnoys"] if n["id"] == nafis_id)
+                assert nafis_after["payment_method"] == "cash"
 
-                # 7. Switch Nafis (450k) from kassa to card => total_kassa_spent=150k, total_card_spent=450k
+                # 8. Switch Nafis (450k) from cash to card => total_nakladnoy_spent=150k, total_card_spent=450k
                 r_sw = await client.post(
                     f"/nakladnoy/{nafis_id}/payment-method",
                     json={"payment_method": "card"},
@@ -4525,7 +4542,7 @@ def test_nakladnoy_kassa_payment_preserves_balance_and_adds_kassa_debt(tmp_path,
                 )
                 assert r_sw.status_code == 200
                 st5 = (await client.get("/status", headers=headers)).json()
-                assert st5["total_kassa_spent"] == 150_000.0
+                assert st5["total_nakladnoy_spent"] == 150_000.0
                 assert st5["total_card_spent"] == 450_000.0
         finally:
             await eng.dispose()

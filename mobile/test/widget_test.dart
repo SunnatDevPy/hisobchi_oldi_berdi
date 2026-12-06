@@ -2521,4 +2521,76 @@ void main() {
       expect(find.text('Barchasi'), findsOneWidget);
     });
   });
+
+  testWidgets('AmallarAllModeStatsCard shows breakdown pills and filters on tap',
+      (tester) async {
+    String? pickedFilter;
+    final items = <NakladnoyItem>[
+      const NakladnoyItem(
+        id: 1,
+        sessionId: 1,
+        displayNum: '#1',
+        supplierName: 'Nafis',
+        amount: 500000,
+        paymentMethod: 'cash',
+        isDebt: false,
+        note: '',
+        hasPhoto: false,
+        inGroup: true,
+        createdAt: '2026-12-06 10:00',
+        timeHm: '10:00',
+      ),
+      const NakladnoyItem(
+        id: 2,
+        sessionId: 1,
+        displayNum: '#2',
+        supplierName: 'By Malika',
+        amount: 300000,
+        paymentMethod: 'card',
+        isDebt: false,
+        note: '',
+        hasPhoto: false,
+        inGroup: true,
+        createdAt: '2026-12-06 10:15',
+        timeHm: '10:15',
+      ),
+      const NakladnoyItem(
+        id: 3,
+        sessionId: 1,
+        displayNum: '#3',
+        supplierName: 'Non Oka',
+        amount: 200000,
+        paymentMethod: 'kassa',
+        isDebt: false,
+        note: '',
+        hasPhoto: false,
+        inGroup: true,
+        createdAt: '2026-12-06 10:30',
+        timeHm: '10:30',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: AmallarAllModeStatsCard(
+            items: items,
+            onSelectFilter: (m) => pickedFilter = m,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text("To'lov turlari statistikasi"), findsOneWidget);
+    expect(find.text('3 ta • 1 000 000'), findsOneWidget);
+    expect(find.text('Naqd: 1 ta • 500 000 (50%)'), findsOneWidget);
+    expect(find.text('Karta: 1 ta • 300 000 (30%)'), findsOneWidget);
+    expect(find.text('Kassa: 1 ta • 200 000 (20%)'), findsOneWidget);
+
+    await tester.tap(find.text('Karta: 1 ta • 300 000 (30%)'));
+    await tester.pump();
+    expect(pickedFilter, equals('card'));
+  });
 }

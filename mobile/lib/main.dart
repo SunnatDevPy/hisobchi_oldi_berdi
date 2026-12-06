@@ -3754,6 +3754,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
               ],
             );
           }),
+          if (_filterMode == 'all' && filtered.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            AmallarAllModeStatsCard(
+              items: filtered,
+              onSelectFilter: (mode) => setState(() => _filterMode = mode),
+            ),
+          ],
           const SizedBox(height: 10),
 
           // Search Box + Global Search across all past days
@@ -16058,6 +16065,225 @@ class _YesPOSProductDetailSheet extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class AmallarAllModeStatsCard extends StatelessWidget {
+  final List<NakladnoyItem> items;
+  final ValueChanged<String> onSelectFilter;
+
+  const AmallarAllModeStatsCard({
+    super.key,
+    required this.items,
+    required this.onSelectFilter,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = isDarkCtx(context);
+    var cashCnt = 0;
+    var cashAmt = 0.0;
+    var cardCnt = 0;
+    var cardAmt = 0.0;
+    var transferCnt = 0;
+    var transferAmt = 0.0;
+    var kassaCnt = 0;
+    var kassaAmt = 0.0;
+    var debtCnt = 0;
+    var debtAmt = 0.0;
+
+    for (final n in items) {
+      if (n.isDebt) {
+        debtCnt++;
+        debtAmt += n.amount;
+      } else {
+        switch (n.paymentMethod) {
+          case 'card':
+            cardCnt++;
+            cardAmt += n.amount;
+            break;
+          case 'transfer':
+            transferCnt++;
+            transferAmt += n.amount;
+            break;
+          case 'kassa':
+            kassaCnt++;
+            kassaAmt += n.amount;
+            break;
+          default:
+            cashCnt++;
+            cashAmt += n.amount;
+        }
+      }
+    }
+
+    final totalAmt = cashAmt + cardAmt + transferAmt + kassaAmt + debtAmt;
+    final allRows = <({
+      String key,
+      String label,
+      int count,
+      double amount,
+      Color color,
+      IconData icon,
+    })>[
+      (
+        key: 'cash',
+        label: 'Naqd',
+        count: cashCnt,
+        amount: cashAmt,
+        color: AppTokens.cashGreen,
+        icon: Icons.payments_rounded,
+      ),
+      (
+        key: 'card',
+        label: 'Karta',
+        count: cardCnt,
+        amount: cardAmt,
+        color: AppTokens.cardBlue,
+        icon: Icons.credit_card_rounded,
+      ),
+      (
+        key: 'transfer',
+        label: "O'tkazma",
+        count: transferCnt,
+        amount: transferAmt,
+        color: AppTokens.transferPurple,
+        icon: Icons.account_balance_rounded,
+      ),
+      (
+        key: 'kassa',
+        label: 'Kassa',
+        count: kassaCnt,
+        amount: kassaAmt,
+        color: AppTokens.brandSky,
+        icon: Icons.storefront_rounded,
+      ),
+      (
+        key: 'debt',
+        label: 'Qarzga',
+        count: debtCnt,
+        amount: debtAmt,
+        color: AppTokens.debtAmber,
+        icon: Icons.push_pin_rounded,
+      ),
+    ];
+
+    final visibleRows = allRows
+        .where((r) =>
+            r.count > 0 ||
+            r.key == 'cash' ||
+            r.key == 'card' ||
+            r.key == 'debt')
+        .toList();
+    final nonZeroBar = allRows.where((r) => r.amount > 0).toList();
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+      decoration: BoxDecoration(
+        color: isDark ? AppTokens.cardDark : Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDark ? AppTokens.cardBorderDark : AppTokens.cardBorderLight,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.pie_chart_rounded,
+                  size: 16, color: AppTokens.brand),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  "To'lov turlari statistikasi",
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900),
+                ),
+              ),
+              Text(
+                '${items.length} ta • ${formatUzs(totalAmt)}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  color: textSecondaryOf(context),
+                  fontFeatures: AppTokens.tabularNums,
+                ),
+              ),
+            ],
+          ),
+          if (nonZeroBar.isNotEmpty && totalAmt > 0) ...[
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: SizedBox(
+                height: 6,
+                child: Row(
+                  children: [
+                    for (final seg in nonZeroBar)
+                      Expanded(
+                        flex: (seg.amount / totalAmt * 1000)
+                            .round()
+                            .clamp(1, 1000),
+                        child: Container(color: seg.color),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final r in visibleRows)
+                Builder(builder: (context) {
+                  final (fg, bg, border) =
+                      AppTokens.semanticSurface(context, r.color);
+                  final pct = totalAmt > 0
+                      ? ((r.amount / totalAmt) * 100).round()
+                      : 0;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      onSelectFilter(r.key);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: bg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                            color: border.withValues(alpha: 0.75)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(r.icon, size: 13, color: fg),
+                          const SizedBox(width: 4),
+                          Text(
+                            r.count > 0
+                                ? '${r.label}: ${r.count} ta • ${formatUzs(r.amount)} ($pct%)'
+                                : '${r.label}: 0',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: fg,
+                              fontFeatures: AppTokens.tabularNums,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+            ],
+          ),
+        ],
       ),
     );
   }

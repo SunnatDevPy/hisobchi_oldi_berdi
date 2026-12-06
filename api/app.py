@@ -777,6 +777,9 @@ def create_api_app() -> FastAPI:
                         created_by=user.user_id,
                         created_by_name=await telegram_display_name(user.user_id),
                     )
+                    converted = getattr(tx, "_converted_nakladnoys", None) or []
+                    for c_nak in converted:
+                        sync_existing_group_message(c_nak, tag="💵 [NAQD TO'LANDI]")
                     return _serialize_cash_tx(tx).model_dump()
 
         data = await _execute_idempotent("cash", user.user_id, idem_key, _op)
