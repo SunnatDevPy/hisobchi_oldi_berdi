@@ -18,7 +18,7 @@ import logging
 from typing import Dict, List, Optional, Tuple
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import BaseFilter, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
@@ -405,8 +405,19 @@ async def handle_private_norin_photo(message: Message, state: FSMContext) -> Non
     await _process_norin_messages([message], is_group=False, state=state)
 
 
+class _IsBoundNorinGroup(BaseFilter):
+    """Match only photos posted inside the bound Norin group so other group routers are never shadowed."""
+
+    async def __call__(self, message: Message) -> bool:
+        if message.chat.type not in ("group", "supergroup"):
+            return False
+        async with async_session_maker() as db:
+            cfg = await get_group_config(db, "norin")
+        return bool(cfg is not None and int(cfg.chat_id) == int(message.chat.id))
+
+
 @router.message(
-    F.chat.type.in_({"group", "supergroup"}),
+    _IsBoundNorinGroup(),
     F.photo | F.document,
 )
 async def handle_norin_group_photo(message: Message) -> None:

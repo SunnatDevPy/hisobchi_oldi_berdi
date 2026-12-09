@@ -19,7 +19,7 @@ import logging
 from typing import Optional
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import BaseFilter, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
@@ -226,8 +226,19 @@ async def handle_private_qassob_photo(message: Message, state: FSMContext) -> No
     )
 
 
+class _IsBoundQassobGroup(BaseFilter):
+    """Match only photos posted inside the bound Qassoblar group so other group routers are never shadowed."""
+
+    async def __call__(self, message: Message) -> bool:
+        if message.chat.type not in ("group", "supergroup"):
+            return False
+        async with async_session_maker() as db:
+            cfg = await get_group_config(db, "qassob")
+        return bool(cfg is not None and int(cfg.chat_id) == int(message.chat.id))
+
+
 @router.message(
-    F.chat.type.in_({"group", "supergroup"}),
+    _IsBoundQassobGroup(),
     F.photo | F.document,
 )
 async def handle_qassob_group_photo(message: Message) -> None:

@@ -5472,6 +5472,12 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
                 await set_app_setting(db, "norin_group_auto_read", "on")
             await norin_handler.handle_norin_group_photo(fake_msg)
             assert called == [1]
+
+            # Verify _IsBoundQassobGroup does NOT match the Norin group (regression for router shadowing)
+            import bot.handlers.qassob_prixod as qassob_handler
+            monkeypatch.setattr(qassob_handler, "async_session_maker", maker)
+            assert await qassob_handler._IsBoundQassobGroup()(fake_msg) is False
+            assert await norin_handler._IsBoundNorinGroup()(fake_msg) is True
         finally:
             await eng.dispose()
 
