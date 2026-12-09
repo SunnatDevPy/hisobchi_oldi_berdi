@@ -450,73 +450,58 @@ def format_norin_written_report(
     html_mode: bool = True,
     duplicate_photo: bool = False,
 ) -> str:
-    """Format written Norin sticker summary with configurable purchase costs (ignoring sticker retail price)."""
+    """Format compact Norin sticker summary with configurable purchase costs."""
     active = daily_result if (daily_result and daily_result.total_stickers > batch_result.total_stickers) else batch_result
     dates_str = ", ".join(_fmt_date_uz(d) for d in active.dates_included)
 
     if not html_mode:
-        lines = [
-            f"🍜 NORIN PRIXOD — {dates_str}",
-            f"Kelish tani: Ot = {format_uzs(active.ot_cost_per_kg)} | Mol = {format_uzs(active.mol_cost_per_kg)} so'm/kg",
-            "",
-        ]
+        lines = [f"🍜 Norin — {dates_str}"]
         for r in active.rows:
-            w_list = " + ".join(_fmt_kg3(w) for w in r.weights)
             emoji = "🐴" if r.kind == "ot" else "🐂"
+            label = "Ot" if r.kind == "ot" else "Mol"
+            if len(r.weights) > 1:
+                w_expr = f"{' + '.join(_fmt_kg3(w) for w in r.weights)} = {_fmt_kg3(r.total_kg)} kg"
+            else:
+                w_expr = f"{_fmt_kg3(r.total_kg)} kg"
             lines.append(
-                f"{emoji} [{r.sku} | PLU {r.plu}] {r.name}: {r.sticker_count} ta chek"
+                f"{emoji} {label} ({r.sku}): {w_expr} × {format_uzs(r.unit_cost)} = {format_uzs(r.cost_sum)}"
             )
-            lines.append(f"   Vaznlar: {w_list} = {_fmt_kg3(r.total_kg)} kg")
-            lines.append(
-                f"   Summa: {_fmt_kg3(r.total_kg)} kg × {format_uzs(r.unit_cost)} = {format_uzs(r.cost_sum)} so'm"
-            )
-        lines.append("")
-        lines.append(
-            f"JAMI: {active.total_stickers} ta chek | {_fmt_kg3(active.total_kg)} kg | {format_uzs(active.total_cost_sum)} so'm"
-        )
+        lines.append(f"Jami: {_fmt_kg3(active.total_kg)} kg • {format_uzs(active.total_cost_sum)} so'm")
         return "\n".join(lines)
 
-    out: List[str] = [
-        f"🍜 <b>NORIN PRIXOD — {html.escape(dates_str)}</b>",
-        f"💵 Kelish tani: Ot <b>{format_uzs(active.ot_cost_per_kg)}</b> • Mol <b>{format_uzs(active.mol_cost_per_kg)}</b> so'm/kg",
-    ]
+    out: List[str] = [f"🍜 <b>Norin — {html.escape(dates_str)}</b>"]
     if duplicate_photo:
-        out.append("ℹ️ <i>Bu rasm avval ham o'qilgan — qayta qo'shilmadi.</i>")
+        out.append("ℹ️ <i>Qayta rasm (qo'shilmadi)</i>")
 
     if daily_result is not None and daily_result.total_stickers > batch_result.total_stickers:
         b_parts = [
-            f"{'Ot' if r.kind == 'ot' else 'Mol'}: {r.sticker_count} ta ({_fmt_kg3(r.total_kg)} kg = {format_uzs(r.cost_sum)})"
+            f"{'Ot' if r.kind == 'ot' else 'Mol'} {_fmt_kg3(r.total_kg)} kg"
             for r in batch_result.rows
         ]
-        out.append("")
-        out.append(f"📸 <b>Hozirgi rasmda:</b> {' | '.join(b_parts)}")
-        out.append(f"📅 <b>{html.escape(dates_str)} KUNLIK UMUMIY YIG'INDI:</b>")
+        out.append(f"📸 Yangi: {' + '.join(b_parts)}")
 
+    out.append("")
     for r in active.rows:
         emoji = "🐴" if r.kind == "ot" else "🐂"
-        w_list = " + ".join(_fmt_kg3(w) for w in r.weights)
-        out.append("")
+        label = "Ot" if r.kind == "ot" else "Mol"
+        if len(r.weights) > 1:
+            w_list = " + ".join(_fmt_kg3(w) for w in r.weights)
+            w_expr = f"{w_list} = <b>{_fmt_kg3(r.total_kg)} kg</b>"
+        else:
+            w_expr = f"<b>{_fmt_kg3(r.total_kg)} kg</b>"
         out.append(
-            f"{emoji} <b>{html.escape(r.name)}</b> (Artikul <code>{r.sku}</code> • PLU <code>{r.plu}</code>):"
+            f"{emoji} <b>{label}</b> (<code>{r.sku}</code>): {w_expr} × {format_uzs(r.unit_cost)} = <b>{format_uzs(r.cost_sum)}</b>"
         )
-        block = (
-            f"Cheklar ({r.sticker_count} ta): {w_list}\n"
-            f"Jami vazn: {_fmt_kg3(r.total_kg)} kg\n"
-            f"Kelish summasi: {_fmt_kg3(r.total_kg)} × {format_uzs(r.unit_cost)} = {format_uzs(r.cost_sum)} so'm"
-        )
-        out.append(f"<pre>{html.escape(block)}</pre>")
 
     out.append("")
     out.append(
-        f"📦 Jami cheklar: <b>{active.total_stickers} ta</b>  •  Jami vazn: <b>{_fmt_kg3(active.total_kg)} kg</b>\n"
-        f"💰 <b>UMUMIY KELISH SUMMASI: {format_uzs(active.total_cost_sum)} so'm</b>"
+        f"💰 <b>Jami: {_fmt_kg3(active.total_kg)} kg • {format_uzs(active.total_cost_sum)} so'm</b>"
     )
 
     if batch_result.warnings:
         out.append("")
-        out.append("⚠️ <b>Tekshiruv eslatmalari:</b>")
-        for w in batch_result.warnings[:5]:
-            out.append(f"• {html.escape(w)}")
+        for w in batch_result.warnings[:3]:
+            out.append(f"⚠️ {html.escape(w)}")
 
     return "\n".join(out)
 

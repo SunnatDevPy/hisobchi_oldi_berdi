@@ -704,79 +704,42 @@ def format_qassob_written_report(result: QassobPrixodResult, html_mode: bool = T
     margin = result.total_sale_sum - result.total_cost_sum
 
     if not html_mode:
-        lines = [
-            f"🥩 QASSOB PRIXOD — {d_uz}",
-            f"Поставщик: QASSOB | Получатель: IFTIQOR 80",
-            "",
-        ]
+        lines = [f"🥩 Qassob — {d_uz}"]
         if mol_items:
-            lines.append(
-                f"🐂 Xom mol go'sht ({_fmt_kg(result.mol_kg)} kg • {format_uzs(result.mol_cost_sum)} so'm):"
-            )
-            for idx, it in enumerate(mol_items, 1):
-                lines.append(
-                    f"{idx}. [{it.sku}] {it.name} — {_fmt_kg(it.qty_kg)} kg × {format_uzs(it.unit_cost)} = {format_uzs(it.cost_sum)} (sotuv: {format_uzs(it.sale_price)})"
-                )
-            lines.append("")
+            lines.append(f"\n🐂 Mol ({_fmt_kg(result.mol_kg)} kg • {format_uzs(result.mol_cost_sum)})")
+            for it in mol_items:
+                lines.append(f"{it.sku} {it.name} — {_fmt_kg(it.qty_kg)} kg = {format_uzs(it.cost_sum)}")
         if qoy_items:
-            lines.append(
-                f"🐏 Xom qo'y go'sht ({_fmt_kg(result.qoy_kg)} kg • {format_uzs(result.qoy_cost_sum)} so'm):"
-            )
-            for idx, it in enumerate(qoy_items, 1):
-                lines.append(
-                    f"{idx}. [{it.sku}] {it.name} — {_fmt_kg(it.qty_kg)} kg × {format_uzs(it.unit_cost)} = {format_uzs(it.cost_sum)} (sotuv: {format_uzs(it.sale_price)})"
-                )
-            lines.append("")
-        lines.append(
-            f"JAMI: {len(result.items)} pozitsiya | {_fmt_kg(result.total_kg)} kg"
-        )
-        lines.append(f"Tannarx (Стоимость): {format_uzs(result.total_cost_sum)} so'm")
-        lines.append(
-            f"Sotuv (Цена): {format_uzs(result.total_sale_sum)} so'm (+{format_uzs(margin)})"
-        )
+            lines.append(f"\n🐏 Qo'y ({_fmt_kg(result.qoy_kg)} kg • {format_uzs(result.qoy_cost_sum)})")
+            for it in qoy_items:
+                lines.append(f"{it.sku} {it.name} — {_fmt_kg(it.qty_kg)} kg = {format_uzs(it.cost_sum)}")
+        lines.append(f"\nJami: {_fmt_kg(result.total_kg)} kg • {format_uzs(result.total_cost_sum)} so'm")
         return "\n".join(lines)
 
-    out: List[str] = [
-        f"🥩 <b>QASSOB PRIXOD — {html.escape(d_uz)}</b>",
-        "🏢 Поставщик: <b>QASSOB</b>  •  Получатель: <b>IFTIQOR 80</b>",
-    ]
-    if result.is_math_exact:
-        out.append("✅ <i>Jadval matematikasi 100% tekshirildi va mos keldi</i>")
-    else:
-        out.append("⚠️ <i>Ba'zi satrlarda tafovut aniqlandi (pastda ko'rsatilgan)</i>")
+    out: List[str] = [f"🥩 <b>Qassob — {html.escape(d_uz)}</b>"]
 
     def _render_group(title_emoji: str, title: str, grp: Sequence[MappedQassobItem], kg_tot: float, sum_tot: float) -> None:
         if not grp:
             return
         out.append("")
-        out.append(
-            f"{title_emoji} <b>{html.escape(title)}</b> "
-            f"(<b>{_fmt_kg(kg_tot)} kg</b> • <b>{format_uzs(sum_tot)}</b> so'm):"
-        )
-        block_lines: List[str] = []
+        out.append(f"{title_emoji} <b>{html.escape(title)}</b> ({_fmt_kg(kg_tot)} kg • {format_uzs(sum_tot)})")
         for it in grp:
-            merged_hint = f"  [{len(it.sources)} joydan]" if len(it.sources) > 1 else ""
-            block_lines.append(
-                f"{it.sku:<5} | {it.name} — {_fmt_kg(it.qty_kg)} kg × {format_uzs(it.unit_cost)} = {format_uzs(it.cost_sum)}{merged_hint}"
+            out.append(
+                f"<code>{it.sku}</code> {html.escape(it.name)} — {_fmt_kg(it.qty_kg)} kg = <b>{format_uzs(it.cost_sum)}</b>"
             )
-        out.append(f"<pre>{html.escape(chr(10).join(block_lines))}</pre>")
 
-    _render_group("🐂", CAT_MOL, mol_items, result.mol_kg, result.mol_cost_sum)
-    _render_group("🐏", CAT_QOY, qoy_items, result.qoy_kg, result.qoy_cost_sum)
+    _render_group("🐂", "Mol", mol_items, result.mol_kg, result.mol_cost_sum)
+    _render_group("🐏", "Qo'y", qoy_items, result.qoy_kg, result.qoy_cost_sum)
 
     out.append("")
     out.append(
-        f"📦 Pozitsiyalar: <b>{len(result.items)} ta</b>  •  Jami vazn: <b>{_fmt_kg(result.total_kg)} kg</b>\n"
-        f"💰 Tannarx (Стоимость): <b>{format_uzs(result.total_cost_sum)} so'm</b>\n"
-        f"🏷 Sotuvda (Цена): <b>{format_uzs(result.total_sale_sum)} so'm</b> "
-        f"(<i>ustama: +{format_uzs(margin)} so'm</i>)"
+        f"💰 <b>Jami: {_fmt_kg(result.total_kg)} kg • {format_uzs(result.total_cost_sum)} so'm</b>"
     )
 
     if result.warnings:
         out.append("")
-        out.append("⚠️ <b>Tekshiruv eslatmalari:</b>")
-        for w in result.warnings[:6]:
-            out.append(f"• {html.escape(w)}")
+        for w in result.warnings[:4]:
+            out.append(f"⚠️ {html.escape(w)}")
 
     return "\n".join(out)
 

@@ -763,73 +763,57 @@ def format_ombor_written_report(
     extra_cats = sorted({it.category_name for it in result.items if it.category_name not in seen_cats})
     cat_sequence = list(_CAT_ORDER) + [(c, "📦") for c in extra_cats]
 
+    short_cat = {
+        CAT_MOL: "Mol go'sht",
+        CAT_KOLBASA: "Kolbasa",
+        CAT_TUSHONKA: "Tushonka",
+        CAT_QOY: "Qo'y go'sht",
+        CAT_OT: "Ot go'sht",
+        CAT_TOVUQ: "Tovuq go'sht",
+    }
+
     if not html_mode:
-        lines: List[str] = [
-            f"📦 OMBOR RULET PRIXOD — {date_uz}{inv_suffix}",
-            f"🏢 Поставщик: {result.supplier_name}  |  Филиал: {result.branch_name}",
-            "",
-        ]
+        lines: List[str] = [f"📦 Ombor — {date_uz}{inv_suffix}"]
         for cat_name, emoji in cat_sequence:
             grp = [it for it in result.items if it.category_name == cat_name]
             if not grp:
                 continue
             grp_sum = round(sum(x.cost_sum for x in grp), 2)
-            lines.append(f"{emoji} {cat_name} ({len(grp)} ta • {format_uzs(grp_sum)} so'm):")
+            lines.append(f"\n{emoji} {short_cat.get(cat_name, cat_name)} ({format_uzs(grp_sum)})")
             for it in grp:
                 short_name = it.name.split("|")[0].strip()
                 u = "dona" if it.unit == "Dona" else "kg"
-                lines.append(
-                    f"  {it.sku:<5} | {short_name} — {_fmt_qty(it.qty)} {u} × {format_uzs(it.unit_cost)} = {format_uzs(it.cost_sum)}"
-                )
-            lines.append("")
-        lines.append(
-            f"JAMI: {len(result.items)} pozitsiya | {qty_summary} | "
-            f"Tannarx: {format_uzs(result.total_cost_sum)} so'm | "
-            f"Sotuvda: {format_uzs(result.total_sale_sum)} so'm"
-        )
+                lines.append(f"{it.sku} {short_name} — {_fmt_qty(it.qty)} {u} = {format_uzs(it.cost_sum)}")
+        lines.append(f"\nJami: {len(result.items)} ta • {format_uzs(result.total_cost_sum)} so'm")
         if result.warnings:
-            lines.append("")
-            lines.append("⚠️ Eslatmalar:")
-            for w in result.warnings:
-                lines.append(f"  - {w}")
+            for w in result.warnings[:4]:
+                lines.append(f"⚠️ {w}")
         return "\n".join(lines)
 
-    out: List[str] = [
-        f"📦 <b>OMBOR RULET PRIXOD — {html.escape(date_uz)}{html.escape(inv_suffix)}</b>",
-        f"🏢 Поставщик: <b>{html.escape(result.supplier_name)}</b>  •  Филиал: <b>{html.escape(result.branch_name)}</b>",
-    ]
+    out: List[str] = [f"📦 <b>Ombor — {html.escape(date_uz)}{html.escape(inv_suffix)}</b>"]
     for cat_name, emoji in cat_sequence:
         grp = [it for it in result.items if it.category_name == cat_name]
         if not grp:
             continue
         grp_sum = round(sum(x.cost_sum for x in grp), 2)
         out.append("")
-        out.append(
-            f"{emoji} <b>{html.escape(cat_name)}</b> "
-            f"(<b>{len(grp)} ta</b> • <b>{format_uzs(grp_sum)}</b> so'm):"
-        )
-        block_lines: List[str] = []
+        out.append(f"{emoji} <b>{html.escape(short_cat.get(cat_name, cat_name))}</b> ({format_uzs(grp_sum)})")
         for it in grp:
             short_name = it.name.split("|")[0].strip()
             u = "dona" if it.unit == "Dona" else "kg"
-            block_lines.append(
-                f"{it.sku:<5} | {short_name} — {_fmt_qty(it.qty)} {u} × {format_uzs(it.unit_cost)} = {format_uzs(it.cost_sum)}"
+            out.append(
+                f"<code>{it.sku}</code> {html.escape(short_name)} — {_fmt_qty(it.qty)} {u} = <b>{format_uzs(it.cost_sum)}</b>"
             )
-        out.append(f"<pre>{html.escape(chr(10).join(block_lines))}</pre>")
 
     out.append("")
     out.append(
-        f"📦 Pozitsiyalar: <b>{len(result.items)} ta</b>  •  Miqdor: <b>{html.escape(qty_summary)}</b>\n"
-        f"💰 Tannarx (Kelish): <b>{format_uzs(result.total_cost_sum)} so'm</b>\n"
-        f"🏷 Sotuvda (Narxi): <b>{format_uzs(result.total_sale_sum)} so'm</b> "
-        f"(<i>ustama: +{format_uzs(margin)} so'm</i>)"
+        f"💰 <b>Jami: {len(result.items)} ta • {format_uzs(result.total_cost_sum)} so'm</b>"
     )
 
     if result.warnings:
         out.append("")
-        out.append("⚠️ <b>Tekshiruv eslatmalari:</b>")
-        for w in result.warnings[:6]:
-            out.append(f"• {html.escape(w)}")
+        for w in result.warnings[:4]:
+            out.append(f"⚠️ {html.escape(w)}")
 
     return "\n".join(out)
 

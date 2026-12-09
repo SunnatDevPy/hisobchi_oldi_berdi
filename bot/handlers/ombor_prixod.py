@@ -263,8 +263,7 @@ async def _deliver_ombor_outputs(
         fname = f"Ombor_Prixod_{result.report_date}{safe_tag}.xlsx"
         doc = BufferedInputFile(xlsx_bytes, filename=fname)
         caption = (
-            f"📥 <b>{html.escape(fname)}</b>\n"
-            f"📦 {len(result.items)} pozitsiya • "
+            f"📥 <b>Ombor {result.report_date}</b> • {len(result.items)} ta • "
             f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
         )
 

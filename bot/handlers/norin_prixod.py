@@ -463,8 +463,7 @@ async def _process_norin_messages(
         fname = f"Norin_Prixod_{export_res.report_date}.xlsx"
         doc = BufferedInputFile(xlsx_bytes, filename=fname)
         caption = (
-            f"📥 <b>{fname}</b>\n"
-            f"🍜 {export_res.total_stickers} ta chek • <b>{export_res.total_kg:.3f} kg</b> • "
+            f"📥 <b>Norin {export_res.report_date}</b> • {export_res.total_kg:g} kg • "
             f"<b>{format_uzs(export_res.total_cost_sum)} so'm</b>"
         )
 

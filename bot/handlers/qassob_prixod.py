@@ -260,8 +260,7 @@ async def _deliver_qassob_outputs(
         fname = f"Qassob_Prixod_{result.report_date}.xlsx"
         doc = BufferedInputFile(xlsx_bytes, filename=fname)
         caption = (
-            f"📥 <b>{fname}</b>\n"
-            f"🥩 {len(result.items)} pozitsiya • <b>{result.total_kg:g} kg</b> • "
+            f"📥 <b>Qassob {result.report_date}</b> • {result.total_kg:g} kg • "
             f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
         )
 

@@ -1366,11 +1366,13 @@ def norin_home_kb(
 
 def norin_result_kb(chat_id: int, report_date: str) -> InlineKeyboardMarkup:
     """Optional day reset button attached under a Norin summary."""
+    parts = report_date.split("-")
+    short_date = f"{parts[2]}.{parts[1]}" if len(parts) == 3 else report_date
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=f"🗑 {report_date} yig'indisini tozalash",
+                    text=f"🗑 Tozalash ({short_date})",
                     callback_data=f"norin:clear_day:{chat_id}:{report_date}",
                 )
             ]
