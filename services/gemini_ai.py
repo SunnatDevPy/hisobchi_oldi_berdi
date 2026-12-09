@@ -283,7 +283,7 @@ def _get_http_client() -> httpx.AsyncClient:
     global _HTTP_CLIENT
     if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
         _HTTP_CLIENT = httpx.AsyncClient(
-            timeout=25.0,
+            timeout=45.0,
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
             transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"),
         )
@@ -311,6 +311,9 @@ async def _log_ai_usage_safe(
         pass
 
 
+_NO_THINKING_MODELS: set[str] = set()
+
+
 async def _post_gemini_request(
     client: httpx.AsyncClient,
     model_name: str,
@@ -328,8 +331,9 @@ async def _post_gemini_request(
         "temperature": 0.1,
         "maxOutputTokens": max_tokens,
         "responseMimeType": "application/json",
-        "thinkingConfig": {"thinkingBudget": 0},
     }
+    if model_name not in _NO_THINKING_MODELS:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
     if response_schema is not None:
         gen_cfg["responseSchema"] = response_schema
 
@@ -337,6 +341,7 @@ async def _post_gemini_request(
         url, params={"key": api_key}, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}
     )
     if resp.status_code == 400 and "thinkingConfig" in gen_cfg:
+        _NO_THINKING_MODELS.add(model_name)
         gen_cfg.pop("thinkingConfig", None)
         resp = await client.post(
             url, params={"key": api_key}, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}
@@ -354,13 +359,18 @@ async def _call_gemini(
     response_schema: Optional[Dict[str, Any]] = None,
     max_output_tokens: Optional[int] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], str]:
-    """Send multimodal content to Gemini with single-retry on 429 and 404-only fallback."""
+    """Send multimodal content to Gemini with automatic retry & model fallback on 429/503/5xx."""
     settings = get_settings()
     if not settings.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY missing")
 
     models: list[str] = []
-    for m in (settings.GEMINI_MODEL, "gemini-flash-lite-latest"):
+    for m in (
+        settings.GEMINI_MODEL,
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ):
         if m and m not in models:
             models.append(m)
 
@@ -368,24 +378,11 @@ async def _call_gemini(
     body: Dict[str, Any] = {}
     used_model = models[0]
     last_exc: Optional[Exception] = None
+    saw_transient_overload = False
 
-    for model_name in models:
+    for idx_m, model_name in enumerate(models):
         used_model = model_name
-        resp = await _post_gemini_request(
-            client,
-            model_name,
-            settings.GEMINI_API_KEY,
-            parts,
-            response_schema=response_schema,
-            max_output_tokens=max_output_tokens,
-        )
-        if resp.status_code == 404:
-            last_exc = httpx.HTTPStatusError(
-                f"Model {model_name} not found", request=resp.request, response=resp
-            )
-            continue
-        if resp.status_code == 429:
-            await asyncio.sleep(2.0)
+        try:
             resp = await _post_gemini_request(
                 client,
                 model_name,
@@ -394,14 +391,57 @@ async def _call_gemini(
                 response_schema=response_schema,
                 max_output_tokens=max_output_tokens,
             )
-            if resp.status_code == 429:
-                raise GeminiRateLimitError("Gemini rate limit (429)")
+            if resp.status_code in (429, 500, 502, 503, 504):
+                saw_transient_overload = True
+                logger.warning(
+                    "Gemini model %s returned %s, retrying once after 1.5s...",
+                    model_name,
+                    resp.status_code,
+                )
+                await asyncio.sleep(1.5)
+                resp = await _post_gemini_request(
+                    client,
+                    model_name,
+                    settings.GEMINI_API_KEY,
+                    parts,
+                    response_schema=response_schema,
+                    max_output_tokens=max_output_tokens,
+                )
+        except httpx.TimeoutException as exc:
+            saw_transient_overload = True
+            last_exc = exc
+            logger.warning("Gemini model %s timed out, trying fallback model...", model_name)
+            continue
+
+        if resp.status_code == 404:
+            last_exc = httpx.HTTPStatusError(
+                f"Model {model_name} not found", request=resp.request, response=resp
+            )
+            continue
+        if resp.status_code in (429, 500, 502, 503, 504):
+            saw_transient_overload = True
+            last_exc = httpx.HTTPStatusError(
+                f"Gemini model {model_name} returned {resp.status_code}",
+                request=resp.request,
+                response=resp,
+            )
+            if idx_m < len(models) - 1:
+                logger.warning(
+                    "Gemini model %s still returning %s; falling back to next model.",
+                    model_name,
+                    resp.status_code,
+                )
+                continue
+            raise GeminiRateLimitError(f"Gemini vaqtincha band ({resp.status_code})")
+
         resp.raise_for_status()
         body = resp.json()
         last_exc = None
         break
 
     if last_exc is not None:
+        if saw_transient_overload:
+            raise GeminiRateLimitError(str(last_exc)) from last_exc
         raise last_exc
 
     candidates = body.get("candidates") or []
