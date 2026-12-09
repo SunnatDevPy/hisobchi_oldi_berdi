@@ -3111,6 +3111,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
     );
   }
 
+  Future<void> _openOmborPrixodSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => OmborPrixodSheet(
+        api: widget.api,
+        showSnack: _showSnack,
+      ),
+    );
+  }
+
   Future<void> _openYesposProductsSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -4601,6 +4613,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
       onOpenPrixod: _openPrixodSheet,
       onOpenQassobPrixod: widget.api.canWrite ? _openQassobPrixodSheet : null,
       onOpenNorinPrixod: widget.api.canWrite ? _openNorinPrixodSheet : null,
+      onOpenOmborPrixod: widget.api.canWrite ? _openOmborPrixodSheet : null,
       onOpenYesposProducts: _openYesposProductsSheet,
     );
   }
@@ -4617,6 +4630,7 @@ class _SmenaAndReportsView extends StatefulWidget {
   final VoidCallback onOpenPrixod;
   final VoidCallback? onOpenQassobPrixod;
   final VoidCallback? onOpenNorinPrixod;
+  final VoidCallback? onOpenOmborPrixod;
   final VoidCallback? onOpenYesposProducts;
 
   const _SmenaAndReportsView({
@@ -4630,6 +4644,7 @@ class _SmenaAndReportsView extends StatefulWidget {
     required this.onOpenPrixod,
     this.onOpenQassobPrixod,
     this.onOpenNorinPrixod,
+    this.onOpenOmborPrixod,
     this.onOpenYesposProducts,
   });
 
@@ -5495,6 +5510,14 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
                     onPressed: widget.onOpenNorinPrixod,
                     icon: const Icon(Icons.qr_code_2_rounded),
                     label: const Text('Norin Prixod (Chek → Excel)'),
+                  ),
+                ],
+                if (widget.onOpenOmborPrixod != null) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: widget.onOpenOmborPrixod,
+                    icon: const Icon(Icons.inventory_2_rounded),
+                    label: const Text('Ombor Rulet (OKA → Excel)'),
                   ),
                 ],
                 if (widget.onOpenYesposProducts != null) ...[
@@ -14196,8 +14219,10 @@ class _TelegramGroupsAndBotSettingsSheetState
     final arTime = (prefs['auto_report_time'] ?? '23:00').toString();
     final qassobAuto = prefs['qassob_group_auto_read'] != false;
     final norinAuto = prefs['norin_group_auto_read'] != false;
+    final omborAuto = prefs['ombor_group_auto_read'] != false;
     final qassobExcel = prefs['qassob_excel_enabled'] != false;
     final norinExcel = prefs['norin_excel_enabled'] == true;
+    final omborExcel = prefs['ombor_excel_enabled'] != false;
     final calls = (aiStats['calls'] as num?)?.toInt() ?? 0;
     final monthTokens = (aiStats['month_tokens'] as num?)?.toInt() ?? 0;
 
@@ -14329,6 +14354,40 @@ class _TelegramGroupsAndBotSettingsSheetState
                   ? null
                   : (v) => _runAction(
                         () => widget.api.updateBotPrefs(norinExcelEnabled: v),
+                      ),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                "📦 Ombor Rulet guruhidan rasmni avto-o'qish",
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                "OKA ombor nakladnoyidan 6 kategoriya artikullari + Excel tayyorlaydi",
+                style: TextStyle(fontSize: 12),
+              ),
+              value: omborAuto,
+              onChanged: _busy
+                  ? null
+                  : (v) => _runAction(
+                        () => widget.api.updateBotPrefs(omborGroupAutoRead: v),
+                      ),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                "📊 Ombor Rulet Excel (.xlsx) chiqarish",
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                "O'chirilsa faqat yozma ro'yxat yuboriladi (YesPOS import faylisiz)",
+                style: TextStyle(fontSize: 12),
+              ),
+              value: omborExcel,
+              onChanged: _busy
+                  ? null
+                  : (v) => _runAction(
+                        () => widget.api.updateBotPrefs(omborExcelEnabled: v),
                       ),
             ),
             if (arEnabled) ...[
@@ -16780,6 +16839,262 @@ class AmallarAllModeStatsCard extends StatelessWidget {
             );
           }),
         ],
+      ),
+    );
+  }
+}
+
+
+class OmborPrixodSheet extends StatefulWidget {
+  final HisobchiApiClient api;
+  final void Function(String, {bool isError}) showSnack;
+
+  const OmborPrixodSheet({
+    super.key,
+    required this.api,
+    required this.showSnack,
+  });
+
+  @override
+  State<OmborPrixodSheet> createState() => _OmborPrixodSheetState();
+}
+
+class _OmborPrixodSheetState extends State<OmborPrixodSheet> {
+  final ImagePicker _picker = ImagePicker();
+  bool _busy = false;
+  bool _sendToTelegram = true;
+  Map<String, dynamic>? _result;
+
+  Future<void> _pickAndAnalyze(ImageSource source) async {
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 2000,
+        maxHeight: 2000,
+        imageQuality: 92,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() => _busy = true);
+      final data = await widget.api.analyzeOmborPhoto(
+        bytes: bytes,
+        filename: picked.name.isNotEmpty ? picked.name : 'ombor.jpg',
+        sendToTelegram: _sendToTelegram,
+      );
+      if (!mounted) return;
+      setState(() => _result = data);
+      final sentTg = data['sent_to_telegram'] == true;
+      final excelSent = data['excel_sent'] == true;
+      widget.showSnack(
+        sentTg
+            ? (excelSent
+                ? "✅ Ombor nakladnoy o'qildi va Excel Telegram botga yuborildi!"
+                : "✅ Ombor nakladnoy o'qildi va yozma hisob Telegram botga yuborildi!")
+            : "✅ Ombor nakladnoy o'qildi!",
+      );
+    } catch (e) {
+      if (mounted) widget.showSnack(e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = ((_result?['items'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final writtenText = (_result?['written_text'] ?? '').toString();
+    final warnings = ((_result?['warnings'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final totalCost = (_result?['total_cost_sum'] as num?)?.toDouble() ?? 0.0;
+    final totalSale = (_result?['total_sale_sum'] as num?)?.toDouble() ?? 0.0;
+    final invNo = (_result?['invoice_number'] ?? '').toString();
+
+    return SafeArea(
+      top: false,
+      maintainBottomViewPadding: true,
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 18,
+          right: 18,
+          top: 14,
+          bottom: sheetBottomPadding(context),
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: sheetMaxHeight(context, fraction: 0.90),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.inventory_2_rounded, color: AppTokens.brand),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '📦 Ombor Rulet (OKA → Excel)',
+                        style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                Text(
+                  "OKA ombor nakladnoy rasmini yuklang — AI 6 kategoriya (Mol, Qo'y, Ot, Tovuq, Kolbasa, Tushonka + Holodes) YesPOS artikullari bilan 1 ga 1 Excel (.xlsx) tayyorlaydi.",
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: textSecondaryOf(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text(
+                    "Tayyor hisobot / Excel ni Telegram'imga yuborish",
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  value: _sendToTelegram,
+                  onChanged: _busy ? null : (v) => setState(() => _sendToTelegram = v),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : () => _pickAndAnalyze(ImageSource.gallery),
+                        icon: _busy
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.photo_library_rounded),
+                        label: Text(_busy ? "O'qilmoqda..." : 'Galereya'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _busy ? null : () => _pickAndAnalyze(ImageSource.camera),
+                        icon: const Icon(Icons.camera_alt_rounded),
+                        label: const Text('Kamera'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_result != null) ...[
+                  const SizedBox(height: 14),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  "${_result!['report_date']}${invNo.isNotEmpty ? ' • $invNo' : ''} • ${items.length} ta",
+                                  style: const TextStyle(
+                                      fontSize: 13.5, fontWeight: FontWeight.w900),
+                                ),
+                              ),
+                              TextButton.icon(
+                                onPressed: () {
+                                  Clipboard.setData(ClipboardData(text: writtenText));
+                                  widget.showSnack('📋 Yozma ro\'yxat nusxalandi!');
+                                },
+                                icon: const Icon(Icons.copy_rounded, size: 16),
+                                label: const Text('Nusxa'),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            "Tannarx: ${formatUzs(totalCost, withCurrency: true)}  •  Sotuv: ${formatUzs(totalSale)}",
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppTokens.brand,
+                              fontFeatures: AppTokens.tabularNums,
+                            ),
+                          ),
+                          if (warnings.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            for (final w in warnings)
+                              Text(
+                                '⚠️ $w',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTokens.debtAmber,
+                                ),
+                              ),
+                          ],
+                          const Divider(height: 18),
+                          for (final it in items)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: AppTokens.brand.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      (it['sku'] ?? '').toString(),
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w900,
+                                        fontFeatures: AppTokens.tabularNums,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      "${(it['name'] ?? '').toString().split('|').first.trim()} (${it['qty']} ${it['unit']})",
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 12.2, fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    formatUzs(
+                                        (it['cost_sum'] as num?)?.toDouble() ?? 0),
+                                    style: const TextStyle(
+                                      fontSize: 12.2,
+                                      fontWeight: FontWeight.w800,
+                                      fontFeatures: AppTokens.tabularNums,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

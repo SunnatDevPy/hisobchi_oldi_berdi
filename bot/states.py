@@ -44,6 +44,10 @@ class NorinStates(StatesGroup):
     waiting_norin_mol_cost = State()
 
 
+class OmborStates(StatesGroup):
+    waiting_ombor_photo = State()
+
+
 class NasiyaStates(StatesGroup):
     waiting_debt_supplier = State()
     waiting_debt_amount = State()

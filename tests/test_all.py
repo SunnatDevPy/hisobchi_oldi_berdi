@@ -274,12 +274,13 @@ def test_group_admin_deeplinks_and_quick_bind_kb():
     from bot.keyboards import GROUP_ADMIN_RIGHTS, groups_config_kb, quick_bind_group_kb
 
     kb = groups_config_kb("hisobchi_my_bot")
-    urls = [row[0].url for row in kb.inline_keyboard[:5]]
+    urls = [row[0].url for row in kb.inline_keyboard[:6]]
     assert urls[0] == f"https://t.me/hisobchi_my_bot?startgroup=bind_nakladnoy&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[1] == f"https://t.me/hisobchi_my_bot?startgroup=bind_prixod&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[2] == f"https://t.me/hisobchi_my_bot?startgroup=bind_kassa&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[3] == f"https://t.me/hisobchi_my_bot?startgroup=bind_qassob&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[4] == f"https://t.me/hisobchi_my_bot?startgroup=bind_norin&admin={GROUP_ADMIN_RIGHTS}"
+    assert urls[5] == f"https://t.me/hisobchi_my_bot?startgroup=bind_ombor&admin={GROUP_ADMIN_RIGHTS}"
 
     qkb = quick_bind_group_kb(-100999)
     cbs = [row[0].callback_data for row in qkb.inline_keyboard]
@@ -289,6 +290,7 @@ def test_group_admin_deeplinks_and_quick_bind_kb():
         "grp:qbind:kassa:-100999",
         "grp:qbind:qassob:-100999",
         "grp:qbind:norin:-100999",
+        "grp:qbind:ombor:-100999",
     ]
 
 
@@ -1869,10 +1871,11 @@ def test_mobile_apk_rest_api_and_group_posting(tmp_path: Path, monkeypatch):
                 assert r_hub1.status_code == 200
                 hub1 = r_hub1.json()
                 assert hub1["bot_username"] == "hisobchi_test_bot"
-                assert len(hub1["groups"]) == 5
+                assert len(hub1["groups"]) == 6
                 assert "startgroup=bind_prixod" in hub1["groups"][1]["bind_url"]
                 assert "startgroup=bind_qassob" in hub1["groups"][3]["bind_url"]
                 assert "startgroup=bind_norin" in hub1["groups"][4]["bind_url"]
+                assert "startgroup=bind_ombor" in hub1["groups"][5]["bind_url"]
 
                 r_bind_kassa = await client.post(
                     "/settings/groups",
@@ -5575,6 +5578,173 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
             await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
             assert len(norin_replies) == 4 and len(norin_docs) == 1
             assert norin_docs[0][0] == "Norin_Prixod_2026-12-08.xlsx"
+        finally:
+            await eng.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_ombor_prixod_exact_nak953_mapping_excel_and_group_toggle(tmp_path, monkeypatch):
+    """Verify OKA Ombor Rulet NAK-953 29/29 SKU mapping, Kg/Dona units, 1-to-1 YesPOS .xlsx, and group/excel toggles."""
+    import io
+    import openpyxl
+    from types import SimpleNamespace
+    from services.ombor_prixod import (
+        DEFAULT_YESPOS_OMBOR_CATALOG,
+        build_ombor_prixod_excel,
+        build_ombor_result_from_payload,
+        format_ombor_written_report,
+    )
+    import bot.handlers.ombor_prixod as ombor_handler
+    import bot.handlers.qassob_prixod as qassob_handler
+    import bot.handlers.norin_prixod as norin_handler
+    from database.crud import set_app_setting, set_group_config
+
+    nak953_payload = {
+        "is_ombor_invoice": True,
+        "invoice_number": "NAK-953",
+        "report_date": "2026-12-08",
+        "supplier_name": "OKA",
+        "branch_name": "IFTIXOR",
+        "grand_total_sum": 68_206_550,
+        "rows": [
+            {"raw_name": "Tovuq qazi", "qty": 5.3, "unit_cost": 75000, "line_total": 397500},
+            {"raw_name": "Sosiska sardelka", "qty": 12.3, "unit_cost": 75000, "line_total": 922500},
+            {"raw_name": "Qarta go‘shtli", "qty": 10.7, "unit_cost": 170000, "line_total": 1819000},
+            {"raw_name": "Ot kachalka/bo'yin rulet", "qty": 9.85, "unit_cost": 200000, "line_total": 1970000},
+            {"raw_name": "Qo‘y to‘sh rulet", "qty": 16.5, "unit_cost": 250000, "line_total": 4125000},
+            {"raw_name": "Tovuq tandir rulet", "qty": 14.95, "unit_cost": 103000, "line_total": 1539850},
+            {"raw_name": 'Kurka "sharik"', "qty": 13.45, "unit_cost": 110000, "line_total": 1479500},
+            {"raw_name": "Mol til press", "qty": 12.1, "unit_cost": 150000, "line_total": 1815000},
+            {"raw_name": 'Qazi ichakli "pishgan"', "qty": 17.1, "unit_cost": 260000, "line_total": 4446000},
+            {"raw_name": 'Holodes "OT"', "qty": 72, "unit_cost": 15000, "line_total": 1080000},
+            {"raw_name": "Qazi qobiq ichakli 0.850", "qty": 14.14, "unit_cost": 260000, "line_total": 3676400},
+            {"raw_name": "Qazi marmar", "qty": 12.1, "unit_cost": 280000, "line_total": 3388000},
+            {"raw_name": "Qazi biqin", "qty": 14.3, "unit_cost": 280000, "line_total": 4004000},
+            {"raw_name": "Mol tandir rulet", "qty": 13.4, "unit_cost": 300000, "line_total": 4020000},
+            {"raw_name": "Mol + pishloq rulet", "qty": 14.8, "unit_cost": 245000, "line_total": 3626000},
+            {"raw_name": "Mortadella fistashka", "qty": 4.15, "unit_cost": 117000, "line_total": 485550},
+            {"raw_name": "Mol til vakum", "qty": 12.25, "unit_cost": 160000, "line_total": 1960000},
+            {"raw_name": "Mol archa rulet", "qty": 11.85, "unit_cost": 240000, "line_total": 2844000},
+            {"raw_name": "Mol rulet", "qty": 31.5, "unit_cost": 280000, "line_total": 8820000},
+            {"raw_name": "Toy tarash rulet", "qty": 18.65, "unit_cost": 275000, "line_total": 5128750},
+            {"raw_name": "Servelat dud.", "qty": 17.8, "unit_cost": 75000, "line_total": 1335000},
+            {"raw_name": 'Kurka file "dudlangan"', "qty": 8.5, "unit_cost": 145000, "line_total": 1232500},
+            {"raw_name": 'Kolbasa mol+kurka "dudlangan"', "qty": 12.2, "unit_cost": 125000, "line_total": 1525000},
+            {"raw_name": 'Tovuq slitka "dudlangan"', "qty": 13.6, "unit_cost": 75000, "line_total": 1020000},
+            {"raw_name": 'Sosiska tovuq "sirli"', "qty": 12.6, "unit_cost": 65000, "line_total": 819000},
+            {"raw_name": 'Sosiska "sirli"', "qty": 5, "unit_cost": 117000, "line_total": 585000},
+            {"raw_name": 'Sosiska "saryog‘li"', "qty": 12.15, "unit_cost": 117000, "line_total": 1421550},
+            {"raw_name": "Sosiska", "qty": 12.75, "unit_cost": 107000, "line_total": 1364250},
+            {"raw_name": 'Kolbasa qaynatma "saryog‘li"', "qty": 11.6, "unit_cost": 117000, "line_total": 1357200},
+        ],
+    }
+
+    res = build_ombor_result_from_payload(nak953_payload, catalog=dict(DEFAULT_YESPOS_OMBOR_CATALOG))
+    assert res.report_date == "2026-12-08"
+    assert res.invoice_number == "NAK-953"
+    assert res.is_math_exact is True
+    assert res.warnings == []
+    assert len(res.items) == 29
+    assert res.total_cost_sum == 68_206_550.0
+    assert res.total_dona == 72.0
+
+    by_sku = {it.sku: it for it in res.items}
+    assert by_sku["9"].qty == 9.85 and by_sku["9"].unit == "Kg"
+    assert by_sku["10048"].qty == 72 and by_sku["10048"].unit == "Dona"
+    assert by_sku["10446"].qty == 13.45
+    assert by_sku["10710"].qty == 17.8
+    assert by_sku["10043"].qty == 5
+
+    txt = format_ombor_written_report(res, html_mode=False)
+    assert "NAK-953" in txt and "68 206 550" in txt and "10048" in txt
+
+    xlsx_bytes = build_ombor_prixod_excel(res)
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
+    assert wb.sheetnames == ["Sheet1"]
+    ws = wb["Sheet1"]
+    assert [ws.cell(1, c).value for c in range(1, 7)] == [
+        "Nomi",
+        "O'lchovBirlik",
+        "Barcode",
+        "Narxi",
+        "KelishNarxi",
+        "Soni",
+    ]
+    assert ws.max_column == 6 and ws.max_row == 30  # 1 header + 29 items
+    holodes_row = [r for r in range(2, 31) if ws.cell(r, 3).value == 10048][0]
+    assert ws.cell(holodes_row, 2).value == "Dona"
+    assert ws.cell(holodes_row, 4).value == 20000
+    assert ws.cell(holodes_row, 5).value == 15000
+    assert ws.cell(holodes_row, 6).value == 72
+
+    async def scenario():
+        db_file = tmp_path / "ombor_test.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(ombor_handler, "async_session_maker", maker)
+        monkeypatch.setattr(qassob_handler, "async_session_maker", maker)
+        monkeypatch.setattr(norin_handler, "async_session_maker", maker)
+        try:
+            async with maker() as db:
+                await set_group_config(db, "ombor", -100666777, "Ombor Rulet Guruhi")
+
+            replies = []
+            deleted_msgs = []
+            docs = []
+
+            async def fake_dl(_msg):
+                return b"fake_ombor_jpg"
+
+            async def fake_ocr(_bytes):
+                return True, res
+
+            monkeypatch.setattr(ombor_handler, "_download_message_image_bytes", fake_dl)
+            monkeypatch.setattr(ombor_handler, "extract_ombor_prixod_from_image", fake_ocr)
+
+            class FakeStatus:
+                def __init__(self, text):
+                    self.text = text
+
+                async def delete(self):
+                    deleted_msgs.append(self.text)
+
+            class FakeOmborMsg:
+                def __init__(self):
+                    self.chat = SimpleNamespace(id=-100666777, type="supergroup")
+                    self.photo = [SimpleNamespace(file_id="ph_ombor")]
+                    self.document = None
+
+                async def reply(self, text, parse_mode=None):
+                    replies.append(text)
+                    return FakeStatus(text)
+
+                async def reply_document(self, doc, caption="", parse_mode=None):
+                    docs.append((doc.filename, caption))
+
+            msg = FakeOmborMsg()
+            # Filter isolation check
+            assert await ombor_handler._IsBoundOmborGroup()(msg) is True
+            assert await qassob_handler._IsBoundQassobGroup()(msg) is False
+            assert await norin_handler._IsBoundNorinGroup()(msg) is False
+
+            # Default ON + Excel ON -> ack + written report + .xlsx
+            await ombor_handler.handle_ombor_group_photo(msg)
+            assert len(replies) == 2 and "qabul qilindi, jarayonda" in replies[0].lower()
+            assert len(deleted_msgs) == 1
+            assert len(docs) == 1 and docs[0][0] == "Ombor_Prixod_2026-12-08_NAK-953.xlsx"
+
+            # Excel OFF -> written report ONLY
+            async with maker() as db:
+                await set_app_setting(db, "ombor_excel_enabled", "off")
+            await ombor_handler.handle_ombor_group_photo(msg)
+            assert len(replies) == 4 and len(docs) == 1
+
+            # Group auto-read OFF -> ignored
+            async with maker() as db:
+                await set_app_setting(db, "ombor_group_auto_read", "off")
+            await ombor_handler.handle_ombor_group_photo(msg)
+            assert len(replies) == 4 and len(docs) == 1
         finally:
             await eng.dispose()
 

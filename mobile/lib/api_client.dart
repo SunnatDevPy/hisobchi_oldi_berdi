@@ -1742,8 +1742,10 @@ class HisobchiApiClient {
     String? autoReportTime,
     bool? qassobGroupAutoRead,
     bool? norinGroupAutoRead,
+    bool? omborGroupAutoRead,
     bool? qassobExcelEnabled,
     bool? norinExcelEnabled,
+    bool? omborExcelEnabled,
     double? norinOtCost,
     double? norinMolCost,
   }) async {
@@ -1761,10 +1763,14 @@ class HisobchiApiClient {
               'qassob_group_auto_read': qassobGroupAutoRead,
             if (norinGroupAutoRead != null)
               'norin_group_auto_read': norinGroupAutoRead,
+            if (omborGroupAutoRead != null)
+              'ombor_group_auto_read': omborGroupAutoRead,
             if (qassobExcelEnabled != null)
               'qassob_excel_enabled': qassobExcelEnabled,
             if (norinExcelEnabled != null)
               'norin_excel_enabled': norinExcelEnabled,
+            if (omborExcelEnabled != null)
+              'ombor_excel_enabled': omborExcelEnabled,
             if (norinOtCost != null) 'norin_ot_cost': norinOtCost,
             if (norinMolCost != null) 'norin_mol_cost': norinMolCost,
           }),
@@ -1839,6 +1845,28 @@ class HisobchiApiClient {
     final streamed = await _http
         .send(req)
         .timeout(const Duration(seconds: 45));
+    final res = await http.Response.fromStream(streamed);
+    return _decodeJson(res);
+  }
+
+  Future<Map<String, dynamic>> analyzeOmborPhoto({
+    required Uint8List bytes,
+    String filename = 'ombor.jpg',
+    bool sendToTelegram = true,
+  }) async {
+    final req = http.MultipartRequest(
+      'POST',
+      _uri('/ombor/ocr?send_to_telegram=$sendToTelegram'),
+    );
+    if (accessToken != null) {
+      req.headers['Authorization'] = 'Bearer $accessToken';
+    }
+    req.files.add(
+      http.MultipartFile.fromBytes('photo', bytes, filename: filename),
+    );
+    final streamed = await _http
+        .send(req)
+        .timeout(const Duration(seconds: 60));
     final res = await http.Response.fromStream(streamed);
     return _decodeJson(res);
   }

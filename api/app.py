@@ -383,6 +383,7 @@ _GROUP_ROLES: tuple[tuple[str, str], ...] = (
     ("kassa", "💰 Kassa / Rahbariyat guruhi"),
     ("qassob", "🥩 Qassoblar guruhi"),
     ("norin", "🍜 Norin guruhi"),
+    ("ombor", "📦 Ombor Rulet guruhi"),
 )
 _GROUP_ROLE_TITLES = dict(_GROUP_ROLES)
 
@@ -2745,8 +2746,10 @@ def create_api_app() -> FastAPI:
             round_mode = await get_app_setting(db, "round_mode", "floor_1000")
             qassob_auto = await get_app_setting(db, "qassob_group_auto_read", "on")
             norin_auto = await get_app_setting(db, "norin_group_auto_read", "on")
+            ombor_auto = await get_app_setting(db, "ombor_group_auto_read", "on")
             qassob_excel = await get_app_setting(db, "qassob_excel_enabled", "on")
             norin_excel = await get_app_setting(db, "norin_excel_enabled", "off")
+            ombor_excel = await get_app_setting(db, "ombor_excel_enabled", "on")
             from services.norin_prixod import get_norin_cost_prices
 
             norin_ot_cost, norin_mol_cost = await get_norin_cost_prices(db)
@@ -2804,8 +2807,10 @@ def create_api_app() -> FastAPI:
                 "round_mode": round_mode or "floor_1000",
                 "qassob_group_auto_read": (qassob_auto or "on").strip().lower() != "off",
                 "norin_group_auto_read": (norin_auto or "on").strip().lower() != "off",
+                "ombor_group_auto_read": (ombor_auto or "on").strip().lower() != "off",
                 "qassob_excel_enabled": (qassob_excel or "on").strip().lower() != "off",
                 "norin_excel_enabled": (norin_excel or "off").strip().lower() == "on",
+                "ombor_excel_enabled": (ombor_excel or "on").strip().lower() != "off",
                 "norin_ot_cost": norin_ot_cost,
                 "norin_mol_cost": norin_mol_cost,
             },
@@ -2933,6 +2938,12 @@ def create_api_app() -> FastAPI:
                     "norin_group_auto_read",
                     "on" if payload.norin_group_auto_read else "off",
                 )
+            if payload.ombor_group_auto_read is not None:
+                await set_app_setting(
+                    db,
+                    "ombor_group_auto_read",
+                    "on" if payload.ombor_group_auto_read else "off",
+                )
             if payload.qassob_excel_enabled is not None:
                 await set_app_setting(
                     db,
@@ -2944,6 +2955,12 @@ def create_api_app() -> FastAPI:
                     db,
                     "norin_excel_enabled",
                     "on" if payload.norin_excel_enabled else "off",
+                )
+            if payload.ombor_excel_enabled is not None:
+                await set_app_setting(
+                    db,
+                    "ombor_excel_enabled",
+                    "on" if payload.ombor_excel_enabled else "off",
                 )
             if payload.norin_ot_cost is not None or payload.norin_mol_cost is not None:
                 from services.norin_prixod import set_norin_cost_price
@@ -3180,6 +3197,96 @@ def create_api_app() -> FastAPI:
                     "weights": r.weights,
                 }
                 for r in result.rows
+            ],
+        }
+
+    @app.post("/ombor/ocr")
+    async def ombor_ocr_endpoint(
+        photo: UploadFile = File(...),
+        send_to_telegram: bool = Query(default=True),
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> dict:
+        from services.ombor_prixod import (
+            build_ombor_prixod_excel,
+            extract_ombor_prixod_from_image,
+            format_ombor_written_report,
+        )
+
+        raw = await photo.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Rasm fayli bo'sh")
+        if len(raw) > 16 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Rasm hajmi 16 MB dan oshmasligi kerak")
+
+        is_inv, result = await extract_ombor_prixod_from_image(raw)
+        if not is_inv or result is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Rasmda OKA Ombor Rulet nakladnoyi aniqlanmadi",
+            )
+
+        written_plain = format_ombor_written_report(result, html_mode=False)
+        written_html = format_ombor_written_report(result, html_mode=True)
+        async with async_session_maker() as db:
+            excel_val = await get_app_setting(db, "ombor_excel_enabled", "on")
+        excel_on = (excel_val or "on").strip().lower() != "off"
+        inv_tag = f"_{result.invoice_number}" if result.invoice_number else ""
+        safe_tag = "".join(c for c in inv_tag if c.isalnum() or c in ("-", "_"))
+        fname = f"Ombor_Prixod_{result.report_date}{safe_tag}.xlsx"
+
+        sent_tg = False
+        excel_sent = False
+        if send_to_telegram:
+            bot = get_bot()
+            if bot is not None and user.user_id:
+                try:
+                    await bot.send_message(user.user_id, written_html, parse_mode="HTML")
+                    if excel_on:
+                        xlsx_bytes = await asyncio.to_thread(build_ombor_prixod_excel, result)
+                        await bot.send_document(
+                            user.user_id,
+                            BufferedInputFile(xlsx_bytes, filename=fname),
+                            caption=(
+                                f"📥 <b>{html.escape(fname)}</b>\n"
+                                f"📦 {len(result.items)} pozitsiya • "
+                                f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
+                            ),
+                            parse_mode="HTML",
+                        )
+                        excel_sent = True
+                    sent_tg = True
+                except Exception as exc:
+                    logger.warning("Failed sending Ombor Excel to Telegram user %s: %s", user.user_id, exc)
+
+        return {
+            "ok": True,
+            "report_date": result.report_date,
+            "invoice_number": result.invoice_number,
+            "supplier_name": result.supplier_name,
+            "branch_name": result.branch_name,
+            "filename": fname if excel_on else "",
+            "excel_enabled": excel_on,
+            "excel_sent": excel_sent,
+            "written_text": written_plain,
+            "total_kg": result.total_kg,
+            "total_dona": result.total_dona,
+            "total_cost_sum": result.total_cost_sum,
+            "total_sale_sum": result.total_sale_sum,
+            "warnings": result.warnings,
+            "sent_to_telegram": sent_tg,
+            "items": [
+                {
+                    "sku": it.sku,
+                    "name": it.name,
+                    "category_name": it.category_name,
+                    "unit": it.unit,
+                    "qty": it.qty,
+                    "unit_cost": it.unit_cost,
+                    "cost_sum": it.cost_sum,
+                    "sale_price": it.sale_price,
+                    "sale_sum": it.sale_sum,
+                }
+                for it in result.items
             ],
         }
 

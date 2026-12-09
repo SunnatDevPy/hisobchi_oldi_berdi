@@ -106,6 +106,7 @@ ROLE_TITLES = {
     "kassa": "💰 Kassa / Rahbariyat guruhi",
     "qassob": "🥩 Qassoblar guruhi",
     "norin": "🍜 Norin guruhi",
+    "ombor": "📦 Ombor Rulet guruhi",
 }
 
 DEEP_LINK_ROLE_MAP = {
@@ -114,6 +115,7 @@ DEEP_LINK_ROLE_MAP = {
     "bind_kassa": "kassa",
     "bind_qassob": "qassob",
     "bind_norin": "norin",
+    "bind_ombor": "ombor",
 }
 
 _BOT_USERNAME: str | None = None
@@ -297,6 +299,16 @@ async def cb_more_norin(cb: CallbackQuery, state: FSMContext) -> None:
 
     await cb.answer()
     await start_norin_flow(cb.message, state, actor_id=cb.from_user.id)
+
+
+@router.callback_query(F.data == "more:ombor")
+async def cb_more_ombor(cb: CallbackQuery, state: FSMContext) -> None:
+    if await deny_if_unauthorized(cb, ("admin", "kassir")):
+        return
+    from bot.handlers.ombor_prixod import start_ombor_flow
+
+    await cb.answer()
+    await start_ombor_flow(cb.message, state, actor_id=cb.from_user.id)
 
 
 @router.callback_query(F.data == "more:nasiya")
@@ -556,13 +568,13 @@ async def cb_group_quick_bind(cb: CallbackQuery) -> None:
         await set_group_config(db, role=role, chat_id=chat_id, title=title)
 
     username = await get_bot_username(cb.bot)
-    status_text, q_on, n_on = await _render_groups_status_with_prefs()
+    status_text, q_on, n_on, o_on = await _render_groups_status_with_prefs()
     await _safe_edit(
         cb.message,
         f"✅ <b>{html.escape(title)}</b> (<code>{chat_id}</code>) — "
         f"<b>{ROLE_TITLES.get(role, role)}</b> sifatida saqlandi!\n\n{status_text}",
         reply_markup=groups_config_kb(
-            username, qassob_auto_read=q_on, norin_auto_read=n_on
+            username, qassob_auto_read=q_on, norin_auto_read=n_on, ombor_auto_read=o_on
         ),
     )
     await cb.answer("✅ Guruh saqlandi!")
@@ -847,13 +859,15 @@ async def cb_set_round_mode(cb: CallbackQuery) -> None:
     await cb.answer("✅ Yaxlitlash saqlandi")
 
 
-async def _render_groups_status_with_prefs() -> tuple[str, bool, bool]:
+async def _render_groups_status_with_prefs() -> tuple[str, bool, bool, bool]:
     async with async_session_maker() as db:
         groups = await get_all_group_configs(db)
         qassob_auto = await get_app_setting(db, "qassob_group_auto_read", "on")
         norin_auto = await get_app_setting(db, "norin_group_auto_read", "on")
+        ombor_auto = await get_app_setting(db, "ombor_group_auto_read", "on")
     q_on = (qassob_auto or "on").strip().lower() != "off"
     n_on = (norin_auto or "on").strip().lower() != "off"
+    o_on = (ombor_auto or "on").strip().lower() != "off"
     lines = ["🔗 <b>Ulangan Telegram Guruhlar:</b>\n"]
     for role, title in ROLE_TITLES.items():
         cfg = groups.get(role)
@@ -863,6 +877,8 @@ async def _render_groups_status_with_prefs() -> tuple[str, bool, bool]:
                 extra = f" ({'🟢 Avto-o‘qish yoqilgan' if q_on else '🔴 Avto-o‘qish o‘chiq'})"
             elif role == "norin":
                 extra = f" ({'🟢 Avto-o‘qish yoqilgan' if n_on else '🔴 Avto-o‘qish o‘chiq'})"
+            elif role == "ombor":
+                extra = f" ({'🟢 Avto-o‘qish yoqilgan' if o_on else '🔴 Avto-o‘qish o‘chiq'})"
             lines.append(
                 f"• <b>{title}:</b> {html.escape(cfg.title)} (<code>{cfg.chat_id}</code>){extra}"
             )
@@ -870,13 +886,13 @@ async def _render_groups_status_with_prefs() -> tuple[str, bool, bool]:
             lines.append(f"• <b>{title}:</b> <i>Ulanmagan</i>")
     lines.append(
         "\n💡 <b>1 bosishda oson ulash:</b> Pastdagi tugmani bosing — bot guruh ID sini avtomatik saqlaydi.\n"
-        "<i>🥩 Qassoblar va 🍜 Norin guruhlarida bot rasmlarni ko'rishi uchun botga guruhda Admin huquqi berilgan bo'lishi kerak.</i>"
+        "<i>🥩 Qassoblar, 🍜 Norin va 📦 Ombor Rulet guruhlarida bot rasmlarni ko'rishi uchun botga guruhda Admin huquqi berilgan bo'lishi kerak.</i>"
     )
-    return "\n".join(lines), q_on, n_on
+    return "\n".join(lines), q_on, n_on, o_on
 
 
 async def _render_groups_status() -> str:
-    text, _, _ = await _render_groups_status_with_prefs()
+    text, _, _, _ = await _render_groups_status_with_prefs()
     return text
 
 
@@ -884,13 +900,13 @@ async def _render_groups_status() -> str:
 async def cb_groups_menu(cb: CallbackQuery) -> None:
     if await deny_if_unauthorized(cb, ("admin",)):
         return
-    text, q_on, n_on = await _render_groups_status_with_prefs()
+    text, q_on, n_on, o_on = await _render_groups_status_with_prefs()
     username = await get_bot_username(cb.bot)
     await _safe_edit(
         cb.message,
         text,
         reply_markup=groups_config_kb(
-            username, qassob_auto_read=q_on, norin_auto_read=n_on
+            username, qassob_auto_read=q_on, norin_auto_read=n_on, ombor_auto_read=o_on
         ),
     )
     await cb.answer()
@@ -904,13 +920,13 @@ async def cb_toggle_qassob_group_read(cb: CallbackQuery) -> None:
         cur = await get_app_setting(db, "qassob_group_auto_read", "on")
         cur_on = (cur or "on").strip().lower() != "off"
         await set_app_setting(db, "qassob_group_auto_read", "off" if cur_on else "on")
-    text, q_on, n_on = await _render_groups_status_with_prefs()
+    text, q_on, n_on, o_on = await _render_groups_status_with_prefs()
     username = await get_bot_username(cb.bot)
     await _safe_edit(
         cb.message,
         text,
         reply_markup=groups_config_kb(
-            username, qassob_auto_read=q_on, norin_auto_read=n_on
+            username, qassob_auto_read=q_on, norin_auto_read=n_on, ombor_auto_read=o_on
         ),
     )
     await cb.answer(
@@ -928,19 +944,43 @@ async def cb_toggle_norin_group_read(cb: CallbackQuery) -> None:
         cur = await get_app_setting(db, "norin_group_auto_read", "on")
         cur_on = (cur or "on").strip().lower() != "off"
         await set_app_setting(db, "norin_group_auto_read", "off" if cur_on else "on")
-    text, q_on, n_on = await _render_groups_status_with_prefs()
+    text, q_on, n_on, o_on = await _render_groups_status_with_prefs()
     username = await get_bot_username(cb.bot)
     await _safe_edit(
         cb.message,
         text,
         reply_markup=groups_config_kb(
-            username, qassob_auto_read=q_on, norin_auto_read=n_on
+            username, qassob_auto_read=q_on, norin_auto_read=n_on, ombor_auto_read=o_on
         ),
     )
     await cb.answer(
         "🟢 Norin guruhdan o'qish yoqildi!"
         if n_on
         else "🔴 Norin guruhdan o'qish o'chirildi!"
+    )
+
+
+@router.callback_query(F.data == "grp:toggle_ombor")
+async def cb_toggle_ombor_group_read(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        cur = await get_app_setting(db, "ombor_group_auto_read", "on")
+        cur_on = (cur or "on").strip().lower() != "off"
+        await set_app_setting(db, "ombor_group_auto_read", "off" if cur_on else "on")
+    text, q_on, n_on, o_on = await _render_groups_status_with_prefs()
+    username = await get_bot_username(cb.bot)
+    await _safe_edit(
+        cb.message,
+        text,
+        reply_markup=groups_config_kb(
+            username, qassob_auto_read=q_on, norin_auto_read=n_on, ombor_auto_read=o_on
+        ),
+    )
+    await cb.answer(
+        "🟢 Ombor guruhdan o'qish yoqildi!"
+        if o_on
+        else "🔴 Ombor guruhdan o'qish o'chirildi!"
     )
 
 

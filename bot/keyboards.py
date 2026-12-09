@@ -106,6 +106,11 @@ def more_menu_kb(role: str = ROLE_ADMIN, show_webapp: bool = False) -> InlineKey
         rows.append(
             [
                 InlineKeyboardButton(text="🍜 Norin Prixod", callback_data="more:norin"),
+                InlineKeyboardButton(text="📦 Ombor Rulet", callback_data="more:ombor"),
+            ]
+        )
+        rows.append(
+            [
                 InlineKeyboardButton(text="📥 Excel hisobotlar", callback_data="export:menu"),
             ]
         )
@@ -1002,6 +1007,7 @@ def groups_config_kb(
     bot_username: str = "hisobchi_my_own_bot",
     qassob_auto_read: bool = True,
     norin_auto_read: bool = True,
+    ombor_auto_read: bool = True,
 ) -> InlineKeyboardMarkup:
     """Group binding menu with 1-click Telegram Admin Picker + manual ID fallback."""
     qassob_toggle_lbl = (
@@ -1013,6 +1019,11 @@ def groups_config_kb(
         "🍜 Norin guruhdan o'qish: 🟢 YOQILGAN"
         if norin_auto_read
         else "🍜 Norin guruhdan o'qish: 🔴 O'CHIQ"
+    )
+    ombor_toggle_lbl = (
+        "📦 Ombor guruhdan o'qish: 🟢 YOQILGAN"
+        if ombor_auto_read
+        else "📦 Ombor guruhdan o'qish: 🔴 O'CHIQ"
     )
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -1047,6 +1058,12 @@ def groups_config_kb(
                 )
             ],
             [
+                InlineKeyboardButton(
+                    text="➕ 📦 Ombor Rulet guruhiga qo'shish (Admin)",
+                    url=build_add_to_group_url(bot_username, "ombor"),
+                )
+            ],
+            [
                 InlineKeyboardButton(text="🆔 Nakladnoy", callback_data="grp:set_id:nakladnoy"),
                 InlineKeyboardButton(text="🆔 Prixod", callback_data="grp:set_id:prixod"),
                 InlineKeyboardButton(text="🆔 Kassa", callback_data="grp:set_id:kassa"),
@@ -1054,6 +1071,7 @@ def groups_config_kb(
             [
                 InlineKeyboardButton(text="🆔 Qassob", callback_data="grp:set_id:qassob"),
                 InlineKeyboardButton(text="🆔 Norin", callback_data="grp:set_id:norin"),
+                InlineKeyboardButton(text="🆔 Ombor", callback_data="grp:set_id:ombor"),
             ],
             [
                 InlineKeyboardButton(
@@ -1065,6 +1083,12 @@ def groups_config_kb(
                 InlineKeyboardButton(
                     text=norin_toggle_lbl,
                     callback_data="grp:toggle_norin",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=ombor_toggle_lbl,
+                    callback_data="grp:toggle_ombor",
                 )
             ],
             [
@@ -1112,6 +1136,12 @@ def quick_bind_group_kb(chat_id: int) -> InlineKeyboardMarkup:
                     callback_data=f"grp:qbind:norin:{chat_id}",
                 )
             ],
+            [
+                InlineKeyboardButton(
+                    text="📦 Ombor Rulet guruhi",
+                    callback_data=f"grp:qbind:ombor:{chat_id}",
+                )
+            ],
         ]
     )
 
@@ -1144,6 +1174,40 @@ def qassob_home_kb(
                     InlineKeyboardButton(
                         text="➕ 🥩 Qassoblar guruhiga ulash (Admin)",
                         url=build_add_to_group_url(bot_username, "qassob"),
+                    )
+                ]
+            )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def ombor_home_kb(
+    is_admin: bool,
+    group_bound: bool,
+    auto_read_on: bool,
+    bot_username: str = "hisobchi_my_own_bot",
+    excel_enabled: bool = True,
+) -> InlineKeyboardMarkup:
+    """Inline controls on the 📦 Ombor Rulet prompt screen."""
+    rows: list[list[InlineKeyboardButton]] = []
+    if is_admin:
+        toggle_lbl = (
+            "🟢 Guruhdan avto-o'qish: YOQILGAN"
+            if auto_read_on
+            else "🔴 Guruhdan avto-o'qish: O'CHIQ"
+        )
+        rows.append([InlineKeyboardButton(text=toggle_lbl, callback_data="ombor:toggle_auto")])
+        excel_lbl = (
+            "🟢 Excel (.xlsx) chiqarish: YOQILGAN"
+            if excel_enabled
+            else "🔴 Excel (.xlsx) chiqarish: O'CHIQ"
+        )
+        rows.append([InlineKeyboardButton(text=excel_lbl, callback_data="ombor:toggle_excel")])
+        if not group_bound:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="➕ 📦 Ombor Rulet guruhiga ulash (Admin)",
+                        url=build_add_to_group_url(bot_username, "ombor"),
                     )
                 ]
             )
