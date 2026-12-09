@@ -1742,6 +1742,8 @@ class HisobchiApiClient {
     String? autoReportTime,
     bool? qassobGroupAutoRead,
     bool? norinGroupAutoRead,
+    bool? qassobExcelEnabled,
+    bool? norinExcelEnabled,
     double? norinOtCost,
     double? norinMolCost,
   }) async {
@@ -1759,6 +1761,10 @@ class HisobchiApiClient {
               'qassob_group_auto_read': qassobGroupAutoRead,
             if (norinGroupAutoRead != null)
               'norin_group_auto_read': norinGroupAutoRead,
+            if (qassobExcelEnabled != null)
+              'qassob_excel_enabled': qassobExcelEnabled,
+            if (norinExcelEnabled != null)
+              'norin_excel_enabled': norinExcelEnabled,
             if (norinOtCost != null) 'norin_ot_cost': norinOtCost,
             if (norinMolCost != null) 'norin_mol_cost': norinMolCost,
           }),

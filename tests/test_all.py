@@ -5301,10 +5301,22 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
     assert "Sheet1" in wb.sheetnames and "Xom go'sht tafsiloti" in wb.sheetnames
     ws = wb["Sheet1"]
-    assert ws["B2"].value == "Заказ на покупку № 15017"
-    assert ws["F30"].value == 239
-    assert ws["H30"].value == 38_689_700.0
-    assert ws["J30"].value == 39_872_200.0
+    assert [ws.cell(1, c).value for c in range(1, 7)] == [
+        "Nomi",
+        "O'lchovBirlik",
+        "Barcode",
+        "Narxi",
+        "KelishNarxi",
+        "Soni",
+    ]
+    assert ws.max_row == 22  # 1 header + 21 consolidated SKUs
+    assert ws["B2"].value == "Kg"
+    sheet_qty_sum = round(sum(float(ws.cell(r, 6).value) for r in range(2, 23)), 3)
+    sheet_cost_sum = round(sum(float(ws.cell(r, 5).value) * float(ws.cell(r, 6).value) for r in range(2, 23)), 2)
+    sheet_sale_sum = round(sum(float(ws.cell(r, 4).value) * float(ws.cell(r, 6).value) for r in range(2, 23)), 2)
+    assert sheet_qty_sum == 239.0
+    assert sheet_cost_sum == 38_689_700.0
+    assert sheet_sale_sum == 39_872_200.0
 
     # 2. Verify group auto-read toggle ON vs OFF
     async def scenario():
@@ -5357,11 +5369,17 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
             assert len(docs) == 1
             assert docs[0][0] == "Qassob_Prixod_2026-12-06.xlsx"
 
+            # Excel OFF -> replies with written list ONLY (no .xlsx)
+            async with maker() as db:
+                await set_app_setting(db, "qassob_excel_enabled", "off")
+            await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
+            assert len(replies) == 4 and len(docs) == 1
+
             # Auto-read OFF -> does nothing
             async with maker() as db:
                 await set_app_setting(db, "qassob_group_auto_read", "off")
             await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
-            assert len(replies) == 2 and len(docs) == 1
+            assert len(replies) == 4 and len(docs) == 1
         finally:
             await eng.dispose()
 
@@ -5406,7 +5424,22 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
     xlsx_bytes = build_norin_prixod_excel(nb_res)
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
     assert "Sheet1" in wb.sheetnames and "Cheklar tafsiloti" in wb.sheetnames
-    assert wb["Sheet1"]["H10"].value == 2_404_600.0
+    ws_n = wb["Sheet1"]
+    assert [ws_n.cell(1, c).value for c in range(1, 7)] == [
+        "Nomi",
+        "O'lchovBirlik",
+        "Barcode",
+        "Narxi",
+        "KelishNarxi",
+        "Soni",
+    ]
+    assert ws_n["A2"].value == "Norin ot go'shti"
+    assert ws_n["B2"].value == "Kg"
+    assert ws_n["C2"].value == 10783
+    assert ws_n["D2"].value == 125000
+    assert ws_n["E2"].value == 110000
+    assert ws_n["F2"].value == 21.86
+    assert wb["Cheklar tafsiloti"]["H8"].value == 2_404_600.0
 
     # 2. Verify DB editable costs, daily multi-photo accumulation, duplicate photo dedup, and group ON/OFF toggle
     async def scenario():
@@ -5533,6 +5566,12 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
             assert len(norin_replies) == 2 and "qabul qilindi, jarayonda" in norin_replies[0].lower()
             assert len(norin_deleted) == 1 and "qabul qilindi, jarayonda" in norin_deleted[0].lower()
             assert len(norin_docs) == 1 and norin_docs[0][0] == "Norin_Prixod_2026-12-08.xlsx"
+
+            # Excel OFF -> sends written report ONLY (no .xlsx)
+            async with maker() as db:
+                await set_app_setting(db, "norin_excel_enabled", "off")
+            await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
+            assert len(norin_replies) == 4 and len(norin_docs) == 1
         finally:
             await eng.dispose()
 

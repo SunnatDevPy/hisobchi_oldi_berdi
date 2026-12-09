@@ -2745,6 +2745,8 @@ def create_api_app() -> FastAPI:
             round_mode = await get_app_setting(db, "round_mode", "floor_1000")
             qassob_auto = await get_app_setting(db, "qassob_group_auto_read", "on")
             norin_auto = await get_app_setting(db, "norin_group_auto_read", "on")
+            qassob_excel = await get_app_setting(db, "qassob_excel_enabled", "on")
+            norin_excel = await get_app_setting(db, "norin_excel_enabled", "on")
             from services.norin_prixod import get_norin_cost_prices
 
             norin_ot_cost, norin_mol_cost = await get_norin_cost_prices(db)
@@ -2802,6 +2804,8 @@ def create_api_app() -> FastAPI:
                 "round_mode": round_mode or "floor_1000",
                 "qassob_group_auto_read": (qassob_auto or "on").strip().lower() != "off",
                 "norin_group_auto_read": (norin_auto or "on").strip().lower() != "off",
+                "qassob_excel_enabled": (qassob_excel or "on").strip().lower() != "off",
+                "norin_excel_enabled": (norin_excel or "on").strip().lower() != "off",
                 "norin_ot_cost": norin_ot_cost,
                 "norin_mol_cost": norin_mol_cost,
             },
@@ -2929,6 +2933,18 @@ def create_api_app() -> FastAPI:
                     "norin_group_auto_read",
                     "on" if payload.norin_group_auto_read else "off",
                 )
+            if payload.qassob_excel_enabled is not None:
+                await set_app_setting(
+                    db,
+                    "qassob_excel_enabled",
+                    "on" if payload.qassob_excel_enabled else "off",
+                )
+            if payload.norin_excel_enabled is not None:
+                await set_app_setting(
+                    db,
+                    "norin_excel_enabled",
+                    "on" if payload.norin_excel_enabled else "off",
+                )
             if payload.norin_ot_cost is not None or payload.norin_mol_cost is not None:
                 from services.norin_prixod import set_norin_cost_price
 
@@ -2965,10 +2981,13 @@ def create_api_app() -> FastAPI:
 
         written_plain = format_qassob_written_report(result, html_mode=False)
         written_html = format_qassob_written_report(result, html_mode=True)
-        xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+        async with async_session_maker() as db:
+            excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
+        excel_on = (excel_val or "on").strip().lower() != "off"
         fname = f"Qassob_Prixod_{result.report_date}.xlsx"
 
         sent_tg = False
+        excel_sent = False
         if send_to_telegram:
             bot = get_bot()
             if bot is not None and user.user_id:
@@ -2976,16 +2995,19 @@ def create_api_app() -> FastAPI:
                     from aiogram.types import BufferedInputFile
 
                     await bot.send_message(user.user_id, written_html, parse_mode="HTML")
-                    await bot.send_document(
-                        user.user_id,
-                        BufferedInputFile(xlsx_bytes, filename=fname),
-                        caption=(
-                            f"📥 <b>{fname}</b>\n"
-                            f"🥩 {len(result.items)} pozitsiya • <b>{result.total_kg:g} kg</b> • "
-                            f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
-                        ),
-                        parse_mode="HTML",
-                    )
+                    if excel_on:
+                        xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+                        await bot.send_document(
+                            user.user_id,
+                            BufferedInputFile(xlsx_bytes, filename=fname),
+                            caption=(
+                                f"📥 <b>{fname}</b>\n"
+                                f"🥩 {len(result.items)} pozitsiya • <b>{result.total_kg:g} kg</b> • "
+                                f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
+                            ),
+                            parse_mode="HTML",
+                        )
+                        excel_sent = True
                     sent_tg = True
                 except Exception as exc:
                     logger.warning("Failed sending Qassob Excel to Telegram user %s: %s", user.user_id, exc)
@@ -2993,7 +3015,9 @@ def create_api_app() -> FastAPI:
         return {
             "ok": True,
             "report_date": result.report_date,
-            "filename": fname,
+            "filename": fname if excel_on else "",
+            "excel_enabled": excel_on,
+            "excel_sent": excel_sent,
             "written_text": written_plain,
             "total_kg": result.total_kg,
             "total_cost_sum": result.total_cost_sum,
@@ -3090,6 +3114,8 @@ def create_api_app() -> FastAPI:
 
         async with async_session_maker() as db:
             ot_cost, mol_cost = await get_norin_cost_prices(db)
+            excel_val = await get_app_setting(db, "norin_excel_enabled", "on")
+        excel_on = (excel_val or "on").strip().lower() != "off"
 
         result = build_norin_result(
             all_stickers,
@@ -3099,25 +3125,28 @@ def create_api_app() -> FastAPI:
         )
         written_plain = format_norin_written_report(result, html_mode=False)
         written_html = format_norin_written_report(result, html_mode=True)
-        xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, result)
         fname = f"Norin_Prixod_{result.report_date}.xlsx"
 
         sent_tg = False
+        excel_sent = False
         if send_to_telegram:
             bot = get_bot()
             if bot is not None and user.user_id:
                 try:
                     await bot.send_message(user.user_id, written_html, parse_mode="HTML")
-                    await bot.send_document(
-                        user.user_id,
-                        BufferedInputFile(xlsx_bytes, filename=fname),
-                        caption=(
-                            f"📥 <b>{fname}</b>\n"
-                            f"🍜 {result.total_stickers} ta chek • <b>{result.total_kg:.3f} kg</b> • "
-                            f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
-                        ),
-                        parse_mode="HTML",
-                    )
+                    if excel_on:
+                        xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, result)
+                        await bot.send_document(
+                            user.user_id,
+                            BufferedInputFile(xlsx_bytes, filename=fname),
+                            caption=(
+                                f"📥 <b>{fname}</b>\n"
+                                f"🍜 {result.total_stickers} ta chek • <b>{result.total_kg:.3f} kg</b> • "
+                                f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
+                            ),
+                            parse_mode="HTML",
+                        )
+                        excel_sent = True
                     sent_tg = True
                 except Exception as exc:
                     logger.warning("Failed sending Norin Excel to Telegram user %s: %s", user.user_id, exc)
@@ -3126,7 +3155,9 @@ def create_api_app() -> FastAPI:
             "ok": True,
             "report_date": result.report_date,
             "dates_included": result.dates_included,
-            "filename": fname,
+            "filename": fname if excel_on else "",
+            "excel_enabled": excel_on,
+            "excel_sent": excel_sent,
             "written_text": written_plain,
             "total_stickers": result.total_stickers,
             "total_kg": result.total_kg,

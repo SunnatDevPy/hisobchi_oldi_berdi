@@ -247,6 +247,8 @@ class BotPrefsUpdateRequest(BaseModel):
     auto_report_time: Optional[str] = Field(default=None, pattern="^(21:00|22:00|23:00)$")
     qassob_group_auto_read: Optional[bool] = None
     norin_group_auto_read: Optional[bool] = None
+    qassob_excel_enabled: Optional[bool] = None
+    norin_excel_enabled: Optional[bool] = None
     norin_ot_cost: Optional[float] = Field(default=None, gt=0)
     norin_mol_cost: Optional[float] = Field(default=None, gt=0)
 

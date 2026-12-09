@@ -14196,6 +14196,8 @@ class _TelegramGroupsAndBotSettingsSheetState
     final arTime = (prefs['auto_report_time'] ?? '23:00').toString();
     final qassobAuto = prefs['qassob_group_auto_read'] != false;
     final norinAuto = prefs['norin_group_auto_read'] != false;
+    final qassobExcel = prefs['qassob_excel_enabled'] != false;
+    final norinExcel = prefs['norin_excel_enabled'] != false;
     final calls = (aiStats['calls'] as num?)?.toInt() ?? 0;
     final monthTokens = (aiStats['month_tokens'] as num?)?.toInt() ?? 0;
 
@@ -14281,6 +14283,23 @@ class _TelegramGroupsAndBotSettingsSheetState
             SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               title: const Text(
+                "📊 Qassob Excel (.xlsx) chiqarish",
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                "O'chirilsa faqat yozma ro'yxat yuboriladi (YesPOS import faylisiz)",
+                style: TextStyle(fontSize: 12),
+              ),
+              value: qassobExcel,
+              onChanged: _busy
+                  ? null
+                  : (v) => _runAction(
+                        () => widget.api.updateBotPrefs(qassobExcelEnabled: v),
+                      ),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
                 "🍜 Norin guruhidan chekni avto-o'qish",
                 style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
               ),
@@ -14293,6 +14312,23 @@ class _TelegramGroupsAndBotSettingsSheetState
                   ? null
                   : (v) => _runAction(
                         () => widget.api.updateBotPrefs(norinGroupAutoRead: v),
+                      ),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                "📊 Norin Excel (.xlsx) chiqarish",
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                "O'chirilsa faqat yozma hisob yuboriladi (YesPOS import faylisiz)",
+                style: TextStyle(fontSize: 12),
+              ),
+              value: norinExcel,
+              onChanged: _busy
+                  ? null
+                  : (v) => _runAction(
+                        () => widget.api.updateBotPrefs(norinExcelEnabled: v),
                       ),
             ),
             if (arEnabled) ...[

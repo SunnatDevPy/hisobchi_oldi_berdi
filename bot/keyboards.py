@@ -1121,6 +1121,7 @@ def qassob_home_kb(
     group_bound: bool,
     auto_read_on: bool,
     bot_username: str = "hisobchi_my_own_bot",
+    excel_enabled: bool = True,
 ) -> InlineKeyboardMarkup:
     """Inline controls on the 🥩 Qassob Prixod prompt screen."""
     rows: list[list[InlineKeyboardButton]] = []
@@ -1131,6 +1132,12 @@ def qassob_home_kb(
             else "🔴 Guruhdan avto-o'qish: O'CHIQ"
         )
         rows.append([InlineKeyboardButton(text=toggle_lbl, callback_data="qassob:toggle_auto")])
+        excel_lbl = (
+            "🟢 Excel (.xlsx) chiqarish: YOQILGAN"
+            if excel_enabled
+            else "🔴 Excel (.xlsx) chiqarish: O'CHIQ"
+        )
+        rows.append([InlineKeyboardButton(text=excel_lbl, callback_data="qassob:toggle_excel")])
         if not group_bound:
             rows.append(
                 [
@@ -1150,8 +1157,9 @@ def norin_home_kb(
     ot_cost: float,
     mol_cost: float,
     bot_username: str = "hisobchi_my_own_bot",
+    excel_enabled: bool = True,
 ) -> InlineKeyboardMarkup:
-    """Inline controls on the 🍜 Norin Prixod prompt screen (price edit + group toggle)."""
+    """Inline controls on the 🍜 Norin Prixod prompt screen (price edit + group/excel toggles)."""
     rows: list[list[InlineKeyboardButton]] = []
     if is_admin:
         rows.append(
@@ -1172,6 +1180,12 @@ def norin_home_kb(
             else "🔴 Norin guruhdan o'qish: O'CHIQ"
         )
         rows.append([InlineKeyboardButton(text=toggle_lbl, callback_data="norin:toggle_auto")])
+        excel_lbl = (
+            "🟢 Excel (.xlsx) chiqarish: YOQILGAN"
+            if excel_enabled
+            else "🔴 Excel (.xlsx) chiqarish: O'CHIQ"
+        )
+        rows.append([InlineKeyboardButton(text=excel_lbl, callback_data="norin:toggle_excel")])
         if not group_bound:
             rows.append(
                 [

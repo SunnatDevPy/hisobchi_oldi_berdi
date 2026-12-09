@@ -782,8 +782,23 @@ def format_qassob_written_report(result: QassobPrixodResult, html_mode: bool = T
 
 
 # ---------------------------------------------------------------------------
-# Excel (.xlsx) Generator — 1-to-1 YesPOS "Заказ на покупку" + Breakdown Sheet
+# Excel (.xlsx) Generator — YesPOS Import Format (Sheet1) + Breakdown Sheet
 # ---------------------------------------------------------------------------
+
+
+def _num_or_int(val: float):
+    """Return int when whole number, otherwise float rounded cleanly."""
+    if abs(val - round(val)) < 1e-6:
+        return int(round(val))
+    return round(float(val), 3)
+
+
+def _barcode_cell_value(code: str):
+    """Store numeric SKU/barcode as int when <=11 digits (matches YesPOS import sheet), else str."""
+    clean = (code or "").strip()
+    if clean.isdigit() and len(clean) <= 11:
+        return int(clean)
+    return clean
 
 
 def build_qassob_prixod_excel(
@@ -792,7 +807,7 @@ def build_qassob_prixod_excel(
     recipient: str = "IFTIQOR 80",
     supplier: str = "QASSOB",
 ) -> bytes:
-    """Build polished .xlsx matching YesPOS ``Заказ на покупку`` + category breakdown sheet."""
+    """Build YesPOS-import-ready .xlsx (Sheet1: Nomi/O'lchovBirlik/Barcode/Narxi/KelishNarxi/Soni) + Sheet2 breakdown."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -802,182 +817,69 @@ def build_qassob_prixod_excel(
     grid_border = Border(left=thin, right=thin, top=thin, bottom=thin)
     hdr_border = Border(left=med_dark, right=med_dark, top=med_dark, bottom=med_dark)
 
-    font_title = Font(name="Calibri", size=14, bold=True, color="111827")
-    font_meta = Font(name="Calibri", size=10, bold=True, color="1F2937")
-    font_hdr = Font(name="Calibri", size=10, bold=True, color="111827")
-    font_cell = Font(name="Calibri", size=10, bold=False, color="111827")
+    font_hdr = Font(name="Calibri", size=11, bold=True, color="111827")
+    font_cell = Font(name="Calibri", size=11, bold=False, color="111827")
     font_sku = Font(name="Calibri", size=10, bold=True, color="0F172A")
     font_total = Font(name="Calibri", size=10, bold=True, color="111827")
-    font_words = Font(name="Calibri", size=10, italic=True, bold=True, color="374151")
 
-    fill_hdr = PatternFill("solid", fgColor="E5E7EB")
     fill_total = PatternFill("solid", fgColor="F3F4F6")
-    fill_zebra = PatternFill("solid", fgColor="F9FAFB")
 
     align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
     align_right = Alignment(horizontal="right", vertical="center")
 
-    col_widths = {
-        "A": 3,
-        "B": 6,
-        "C": 11,
-        "D": 32,
-        "E": 9,
-        "F": 10,
-        "G": 16,
-        "H": 16,
-        "I": 14,
-        "J": 16,
+    # Sheet 1: Exact mandatory YesPOS import columns (Row 1 headers, Rows 2..N pure items)
+    ws_widths = {
+        "A": 32,
+        "B": 16,
+        "C": 14,
+        "D": 14,
+        "E": 14,
+        "F": 12,
     }
-    for col_letter, width in col_widths.items():
+    for col_letter, width in ws_widths.items():
         ws.column_dimensions[col_letter].width = width
 
-    title_str = (
-        f"Заказ на покупку № {order_number}"
-        if order_number
-        else f"Заказ на покупку ({result.report_date})"
-    )
-    ws.merge_cells("B2:J2")
-    ws["B2"] = title_str
-    ws["B2"].font = font_title
-    ws["B2"].alignment = align_center
-    ws.row_dimensions[2].height = 24
-
-    ws.merge_cells("B4:D4")
-    ws["B4"] = f"Получатель: {recipient}"
-    ws["B4"].font = font_meta
-    ws["B4"].alignment = align_left
-
-    ws.merge_cells("G4:J4")
-    ws["G4"] = f"Поставщик: {supplier}"
-    ws["G4"].font = font_meta
-    ws["G4"].alignment = align_left
-
-    ws.merge_cells("B5:D5")
-    ws["B5"] = "Адрес: "
-    ws["B5"].font = font_cell
-    ws.merge_cells("G5:J5")
-    ws["G5"] = "Адрес: "
-    ws["G5"].font = font_cell
-
-    ws.merge_cells("B6:D6")
-    ws["B6"] = "Телефон: "
-    ws["B6"].font = font_cell
-    ws.merge_cells("G6:J6")
-    ws["G6"] = "Телефон: "
-    ws["G6"].font = font_cell
-
-    headers = [
-        ("B", "№"),
-        ("C", "Артикул"),
-        ("D", "Наименование товара"),
-        ("E", "Ед. изм."),
-        ("F", "Кол-во"),
-        ("G", "Стоимость покупки"),
-        ("H", "Сумма"),
-        ("I", "Цена"),
-        ("J", "Сумма"),
+    import_headers = [
+        "Nomi",
+        "O'lchovBirlik",
+        "Barcode",
+        "Narxi",
+        "KelishNarxi",
+        "Soni",
     ]
-    ws.row_dimensions[8].height = 24
-    for col_l, h_text in headers:
-        cell = ws[f"{col_l}8"]
-        cell.value = h_text
+    ws.row_dimensions[1].height = 20
+    for col_i, h_text in enumerate(import_headers, start=1):
+        cell = ws.cell(1, col_i, h_text)
         cell.font = font_hdr
-        cell.fill = fill_hdr
-        cell.border = hdr_border
-        cell.alignment = align_center
+        cell.alignment = align_left if col_i <= 2 else align_right
 
     money_fmt = "#,##0.00"
     qty_fmt = "0.###"
 
-    row_idx = 9
-    for idx, it in enumerate(result.items, start=1):
+    for row_idx, it in enumerate(result.items, start=2):
         ws.row_dimensions[row_idx].height = 19
-        zebra = fill_zebra if idx % 2 == 0 else None
+        unit_val = "Kg" if (it.unit or "").strip().lower() in ("kg", "кг", "") else it.unit.strip()
+        c_name = ws.cell(row_idx, 1, it.name.strip())
+        c_unit = ws.cell(row_idx, 2, unit_val)
+        c_code = ws.cell(row_idx, 3, _barcode_cell_value(it.sku))
+        c_price = ws.cell(row_idx, 4, _num_or_int(it.sale_price))
+        c_cost = ws.cell(row_idx, 5, _num_or_int(it.unit_cost))
+        c_qty = ws.cell(row_idx, 6, _num_or_int(it.qty_kg))
 
-        c_num = ws.cell(row_idx, 2, idx)
-        c_sku = ws.cell(row_idx, 3, it.sku)
-        c_name = ws.cell(row_idx, 4, f"{it.name} ")
-        c_unit = ws.cell(row_idx, 5, it.unit)
-        c_qty = ws.cell(
-            row_idx,
-            6,
-            int(round(it.qty_kg)) if abs(it.qty_kg - round(it.qty_kg)) < 1e-6 else it.qty_kg,
-        )
-        c_ucost = ws.cell(row_idx, 7, it.unit_cost)
-        c_csum = ws.cell(row_idx, 8, it.cost_sum)
-        c_sprice = ws.cell(row_idx, 9, it.sale_price)
-        c_ssum = ws.cell(row_idx, 10, it.sale_sum)
-
-        c_num.alignment = align_center
-        c_sku.alignment = align_center
         c_name.alignment = align_left
-        c_unit.alignment = align_center
+        c_unit.alignment = align_left
+        c_code.alignment = align_right
+        c_code.number_format = "0"
+        c_price.alignment = align_right
+        c_price.number_format = "0"
+        c_cost.alignment = align_right
+        c_cost.number_format = "0"
         c_qty.alignment = align_right
-        c_ucost.alignment = align_right
-        c_csum.alignment = align_right
-        c_sprice.alignment = align_right
-        c_ssum.alignment = align_right
-
         c_qty.number_format = qty_fmt
-        for mc in (c_ucost, c_csum, c_sprice, c_ssum):
-            mc.number_format = money_fmt
 
-        for col_i in range(2, 11):
-            ce = ws.cell(row_idx, col_i)
-            ce.font = font_sku if col_i == 3 else font_cell
-            ce.border = grid_border
-            if zebra is not None:
-                ce.fill = zebra
-
-        row_idx += 1
-
-    # Итого row
-    tot_row = row_idx
-    ws.row_dimensions[tot_row].height = 21
-    ws.merge_cells(start_row=tot_row, start_column=2, end_row=tot_row, end_column=5)
-    ws.cell(tot_row, 2, "Итого:").alignment = align_right
-    c_tqty = ws.cell(
-        tot_row,
-        6,
-        int(round(result.total_kg))
-        if abs(result.total_kg - round(result.total_kg)) < 1e-6
-        else result.total_kg,
-    )
-    c_tqty.alignment = align_right
-    c_tqty.number_format = qty_fmt
-
-    c_tcost = ws.cell(tot_row, 8, result.total_cost_sum)
-    c_tcost.alignment = align_right
-    c_tcost.number_format = money_fmt
-
-    c_tsale = ws.cell(tot_row, 10, result.total_sale_sum)
-    c_tsale.alignment = align_right
-    c_tsale.number_format = money_fmt
-
-    for col_i in range(2, 11):
-        ce = ws.cell(tot_row, col_i)
-        ce.font = font_total
-        ce.fill = fill_total
-        ce.border = hdr_border
-
-    # Russian sum-in-words row
-    words_row = tot_row + 1
-    ws.row_dimensions[words_row].height = 20
-    ws.merge_cells(start_row=words_row, start_column=2, end_row=words_row, end_column=10)
-    c_words = ws.cell(words_row, 2, int_to_russian_words(int(round(result.total_cost_sum))))
-    c_words.font = font_words
-    c_words.alignment = align_left
-
-    # Signatures & Date footer
-    sig_row = words_row + 2
-    ws.cell(sig_row, 3, "Директор:").font = font_cell
-    ws.cell(sig_row, 5, "Получатель:").font = font_cell
-    ws.cell(sig_row + 2, 3, "МП:").font = font_cell
-    ws.cell(sig_row + 4, 3, "Поставщик:").font = font_cell
-    stamp_now = format_local_dt(now_local(), "%H:%M:%S")
-    ws.cell(sig_row + 6, 3, f"Дата: {result.report_date} {stamp_now}").font = font_cell
+        for col_i in range(1, 7):
+            ws.cell(row_idx, col_i).font = font_cell
 
     # -----------------------------------------------------------------------
     # Sheet 2: Kategoriya bo'yicha (Xom mol go'sht & Xom qo'y go'sht)

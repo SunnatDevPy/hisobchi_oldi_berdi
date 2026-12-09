@@ -43,23 +43,32 @@ logger = logging.getLogger("hisobot_bot.qassob_handler")
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
 
-async def _load_qassob_group_state() -> tuple[Optional[str], bool, bool]:
-    """Return ``(group_title_or_none, is_bound, auto_read_on)``."""
+async def _load_qassob_group_state() -> tuple[Optional[str], bool, bool, bool]:
+    """Return ``(group_title_or_none, is_bound, auto_read_on, excel_on)``."""
     async with async_session_maker() as db:
         cfg = await get_group_config(db, "qassob")
         auto_val = await get_app_setting(db, "qassob_group_auto_read", "on")
+        excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
     bound = bool(cfg and cfg.chat_id)
     title = (cfg.title or str(cfg.chat_id)) if bound else None
     auto_on = (auto_val or "on").strip().lower() != "off"
-    return title, bound, auto_on
+    excel_on = (excel_val or "on").strip().lower() != "off"
+    return title, bound, auto_on, excel_on
 
 
-def _render_qassob_prompt_text(group_title: Optional[str], bound: bool, auto_on: bool) -> str:
+def _render_qassob_prompt_text(
+    group_title: Optional[str], bound: bool, auto_on: bool, excel_on: bool = True
+) -> str:
     grp_line = (
         f"🔗 Qassoblar guruhi: <b>{html.escape(group_title or '')}</b> "
         f"({'🟢 Avto-o‘qish YOQILGAN' if auto_on else '🔴 Avto-o‘qish O‘CHIQ'})"
         if bound
         else "🔗 Qassoblar guruhi: <i>Hali ulanmagan</i>"
+    )
+    excel_line = (
+        "📊 Excel (.xlsx): <b>🟢 YOQILGAN</b> (YesPOS import formati)"
+        if excel_on
+        else "📊 Excel (.xlsx): <b>🔴 O‘CHIQ</b> (faqat yozma hisob)"
     )
     return (
         "🥩 <b>Qassob Prixod (Rasm → Artikul + Excel)</b>\n\n"
@@ -67,9 +76,10 @@ def _render_qassob_prompt_text(group_title: Optional[str], bound: bool, auto_on:
         "AI jadvalni o'qib, faqat <b>Xom mol go'sht</b> va <b>Xom qo'y go'sht</b> "
         "kategoriyalaridagi 5 xonali YesPOS artikullari bilan:\n"
         "1️⃣ Chiroyli yozma ro'yxat (artikul, kg, tannarx, sotuv narxi)\n"
-        "2️⃣ Tayyor <b>«Заказ на покупку» (.xlsx)</b> Excel faylini chiqarib beradi.\n"
+        "2️⃣ YesPOS importga tayyor <b>.xlsx</b> Excel faylini chiqarib beradi.\n"
         "<i>(Kassa va hisob-kitob balansiga ta'sir qilmaydi)</i>\n\n"
-        f"{grp_line}"
+        f"{grp_line}\n"
+        f"{excel_line}"
     )
 
 
@@ -82,16 +92,17 @@ async def start_qassob_flow(
         await message.answer("🔒 Bu bo'lim faqat admin va kassir uchun.")
         return
     await state.set_state(QassobStates.waiting_qassob_photo)
-    grp_title, bound, auto_on = await _load_qassob_group_state()
+    grp_title, bound, auto_on, excel_on = await _load_qassob_group_state()
     username = await get_bot_username(message.bot)
     await message.answer(
-        _render_qassob_prompt_text(grp_title, bound, auto_on),
+        _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on),
         parse_mode="HTML",
         reply_markup=qassob_home_kb(
             is_admin=is_admin_role(uid),
             group_bound=bound,
             auto_read_on=auto_on,
             bot_username=username,
+            excel_enabled=excel_on,
         ),
     )
     await message.answer(
@@ -113,23 +124,53 @@ async def cb_qassob_toggle_auto(cb: CallbackQuery) -> None:
         cur = await get_app_setting(db, "qassob_group_auto_read", "on")
         cur_on = (cur or "on").strip().lower() != "off"
         await set_app_setting(db, "qassob_group_auto_read", "off" if cur_on else "on")
-    grp_title, bound, auto_on = await _load_qassob_group_state()
+    grp_title, bound, auto_on, excel_on = await _load_qassob_group_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_qassob_prompt_text(grp_title, bound, auto_on),
+            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on),
             parse_mode="HTML",
             reply_markup=qassob_home_kb(
                 is_admin=True,
                 group_bound=bound,
                 auto_read_on=auto_on,
                 bot_username=username,
+                excel_enabled=excel_on,
             ),
         )
     await cb.answer(
         "🟢 Guruhdan avto-o'qish YOQILDI!"
         if auto_on
         else "🔴 Guruhdan avto-o'qish O'CHIRILDI!"
+    )
+
+
+@router.callback_query(F.data == "qassob:toggle_excel")
+async def cb_qassob_toggle_excel(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        cur = await get_app_setting(db, "qassob_excel_enabled", "on")
+        cur_on = (cur or "on").strip().lower() != "off"
+        await set_app_setting(db, "qassob_excel_enabled", "off" if cur_on else "on")
+    grp_title, bound, auto_on, excel_on = await _load_qassob_group_state()
+    username = await get_bot_username(cb.bot)
+    with suppress(Exception):
+        await cb.message.edit_text(
+            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on),
+            parse_mode="HTML",
+            reply_markup=qassob_home_kb(
+                is_admin=True,
+                group_bound=bound,
+                auto_read_on=auto_on,
+                bot_username=username,
+                excel_enabled=excel_on,
+            ),
+        )
+    await cb.answer(
+        "🟢 Qassob Excel (.xlsx) YOQILDI!"
+        if excel_on
+        else "🔴 Qassob Excel (.xlsx) O'CHIRILDI (faqat yozma)!"
     )
 
 
@@ -155,28 +196,34 @@ async def _deliver_qassob_outputs(
     result: QassobPrixodResult,
     reply_in_thread: bool = False,
     restore_main_menu: bool = False,
+    send_excel: bool = True,
 ) -> None:
-    """Send both the formatted HTML written report and the .xlsx document."""
+    """Send the formatted HTML written report and (when enabled) the YesPOS import .xlsx document."""
     written_html = format_qassob_written_report(result, html_mode=True)
-    xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
-    fname = f"Qassob_Prixod_{result.report_date}.xlsx"
-    doc = BufferedInputFile(xlsx_bytes, filename=fname)
-    caption = (
-        f"📥 <b>{fname}</b>\n"
-        f"🥩 {len(result.items)} pozitsiya • <b>{result.total_kg:g} kg</b> • "
-        f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
-    )
+    doc = None
+    caption = ""
+    if send_excel:
+        xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+        fname = f"Qassob_Prixod_{result.report_date}.xlsx"
+        doc = BufferedInputFile(xlsx_bytes, filename=fname)
+        caption = (
+            f"📥 <b>{fname}</b>\n"
+            f"🥩 {len(result.items)} pozitsiya • <b>{result.total_kg:g} kg</b> • "
+            f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
+        )
 
     if reply_in_thread:
         await target_msg.reply(written_html, parse_mode="HTML")
-        await target_msg.reply_document(doc, caption=caption, parse_mode="HTML")
+        if doc is not None:
+            await target_msg.reply_document(doc, caption=caption, parse_mode="HTML")
     else:
         await target_msg.answer(
             written_html,
             parse_mode="HTML",
             reply_markup=main_menu_keyboard() if restore_main_menu else None,
         )
-        await target_msg.answer_document(doc, caption=caption, parse_mode="HTML")
+        if doc is not None:
+            await target_msg.answer_document(doc, caption=caption, parse_mode="HTML")
 
 
 @router.message(
@@ -221,8 +268,11 @@ async def handle_private_qassob_photo(message: Message, state: FSMContext) -> No
         return
 
     await state.clear()
+    async with async_session_maker() as db:
+        excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
+    excel_on = (excel_val or "on").strip().lower() != "off"
     await _deliver_qassob_outputs(
-        message, result, reply_in_thread=False, restore_main_menu=True
+        message, result, reply_in_thread=False, restore_main_menu=True, send_excel=excel_on
     )
 
 
@@ -256,6 +306,8 @@ async def handle_qassob_group_photo(message: Message) -> None:
         auto_val = await get_app_setting(db, "qassob_group_auto_read", "on")
         if (auto_val or "on").strip().lower() == "off":
             return
+        excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
+    excel_on = (excel_val or "on").strip().lower() != "off"
 
     wait_msg: Optional[Message] = None
     with suppress(Exception):
@@ -297,5 +349,5 @@ async def handle_qassob_group_photo(message: Message) -> None:
         return
 
     await _deliver_qassob_outputs(
-        message, result, reply_in_thread=True, restore_main_menu=False
+        message, result, reply_in_thread=True, restore_main_menu=False, send_excel=excel_on
     )

@@ -523,8 +523,21 @@ def format_norin_written_report(
 
 
 # ---------------------------------------------------------------------------
-# Excel (.xlsx) Builder — YesPOS "Заказ на покупку" + Individual Stickers Sheet
+# Excel (.xlsx) Builder — YesPOS Import Format (Sheet1) + Individual Stickers
 # ---------------------------------------------------------------------------
+
+
+def _num_or_int(val: float):
+    if abs(val - round(val)) < 1e-6:
+        return int(round(val))
+    return round(float(val), 3)
+
+
+def _barcode_cell_value(code: str):
+    clean = (code or "").strip()
+    if clean.isdigit() and len(clean) <= 11:
+        return int(clean)
+    return clean
 
 
 def build_norin_prixod_excel(
@@ -532,7 +545,7 @@ def build_norin_prixod_excel(
     recipient: str = "IFTIQOR 80",
     supplier: str = "ASADBEK (норин)",
 ) -> bytes:
-    """Build YesPOS-format .xlsx (Sheet1) + individual sticker breakdown (Cheklar tafsiloti)."""
+    """Build YesPOS-import-ready .xlsx (Sheet1: Nomi/O'lchovBirlik/Barcode/Narxi/KelishNarxi/Soni) + Sheet2 sticker log."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -542,15 +555,11 @@ def build_norin_prixod_excel(
     grid_border = Border(left=thin, right=thin, top=thin, bottom=thin)
     hdr_border = Border(left=med_dark, right=med_dark, top=med_dark, bottom=med_dark)
 
-    font_title = Font(name="Calibri", size=14, bold=True, color="111827")
-    font_meta = Font(name="Calibri", size=10, bold=True, color="1F2937")
-    font_hdr = Font(name="Calibri", size=10, bold=True, color="111827")
-    font_cell = Font(name="Calibri", size=10, bold=False, color="111827")
+    font_hdr = Font(name="Calibri", size=11, bold=True, color="111827")
+    font_cell = Font(name="Calibri", size=11, bold=False, color="111827")
     font_sku = Font(name="Calibri", size=10, bold=True, color="0F172A")
     font_total = Font(name="Calibri", size=10, bold=True, color="111827")
-    font_words = Font(name="Calibri", size=10, italic=True, bold=True, color="374151")
 
-    fill_hdr = PatternFill("solid", fgColor="E5E7EB")
     fill_total = PatternFill("solid", fgColor="F3F4F6")
 
     align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -558,112 +567,54 @@ def build_norin_prixod_excel(
     align_right = Alignment(horizontal="right", vertical="center")
 
     for col_l, w in {
-        "A": 3,
-        "B": 6,
-        "C": 11,
-        "D": 28,
-        "E": 9,
-        "F": 11,
-        "G": 16,
-        "H": 16,
-        "I": 14,
-        "J": 16,
+        "A": 26,
+        "B": 16,
+        "C": 14,
+        "D": 14,
+        "E": 14,
+        "F": 12,
     }.items():
         ws.column_dimensions[col_l].width = w
 
-    ws.merge_cells("B2:J2")
-    ws["B2"] = f"Заказ на покупку — NORIN ({result.report_date})"
-    ws["B2"].font = font_title
-    ws["B2"].alignment = align_center
-    ws.row_dimensions[2].height = 24
-
-    ws.merge_cells("B4:D4")
-    ws["B4"] = f"Получатель: {recipient}"
-    ws["B4"].font = font_meta
-    ws.merge_cells("G4:J4")
-    ws["G4"] = f"Поставщик: {supplier}"
-    ws["G4"].font = font_meta
-
-    headers = [
-        ("B", "№"),
-        ("C", "Артикул"),
-        ("D", "Наименование товара"),
-        ("E", "Ед. изм."),
-        ("F", "Кол-во"),
-        ("G", "Стоимость покупки"),
-        ("H", "Сумма"),
-        ("I", "Цена"),
-        ("J", "Сумма"),
+    import_headers = [
+        "Nomi",
+        "O'lchovBirlik",
+        "Barcode",
+        "Narxi",
+        "KelishNarxi",
+        "Soni",
     ]
-    ws.row_dimensions[8].height = 24
-    for col_l, h_text in headers:
-        ce = ws[f"{col_l}8"]
-        ce.value = h_text
+    ws.row_dimensions[1].height = 20
+    for col_i, h_text in enumerate(import_headers, start=1):
+        ce = ws.cell(1, col_i, h_text)
         ce.font = font_hdr
-        ce.fill = fill_hdr
-        ce.border = hdr_border
-        ce.alignment = align_center
+        ce.alignment = align_left if col_i <= 2 else align_right
 
     money_fmt = "#,##0.00"
     qty_fmt = "0.###"
 
-    row_idx = 9
-    for idx, r in enumerate(result.rows, start=1):
-        ws.row_dimensions[row_idx].height = 20
-        ws.cell(row_idx, 2, idx).alignment = align_center
-        ws.cell(row_idx, 3, r.sku).alignment = align_center
-        ws.cell(row_idx, 4, f"{r.name} (PLU {r.plu})").alignment = align_left
-        ws.cell(row_idx, 5, "кг").alignment = align_center
-        cq = ws.cell(row_idx, 6, r.total_kg)
-        cq.alignment = align_right
-        cq.number_format = qty_fmt
-        for ci, val in (
-            (7, r.unit_cost),
-            (8, r.cost_sum),
-            (9, r.sale_price),
-            (10, r.sale_sum),
-        ):
-            cm = ws.cell(row_idx, ci, val)
-            cm.alignment = align_right
-            cm.number_format = money_fmt
-        for ci in range(2, 11):
-            ce = ws.cell(row_idx, ci)
-            ce.font = font_sku if ci == 3 else font_cell
-            ce.border = grid_border
-        row_idx += 1
+    for row_idx, r in enumerate(result.rows, start=2):
+        ws.row_dimensions[row_idx].height = 19
+        c_name = ws.cell(row_idx, 1, r.name.strip())
+        c_unit = ws.cell(row_idx, 2, "Kg")
+        c_code = ws.cell(row_idx, 3, _barcode_cell_value(r.sku))
+        c_price = ws.cell(row_idx, 4, _num_or_int(r.sale_price))
+        c_cost = ws.cell(row_idx, 5, _num_or_int(r.unit_cost))
+        c_qty = ws.cell(row_idx, 6, _num_or_int(r.total_kg))
 
-    tot_row = row_idx
-    ws.row_dimensions[tot_row].height = 21
-    ws.merge_cells(start_row=tot_row, start_column=2, end_row=tot_row, end_column=5)
-    ws.cell(tot_row, 2, "Итого:").alignment = align_right
-    ctq = ws.cell(tot_row, 6, result.total_kg)
-    ctq.alignment = align_right
-    ctq.number_format = qty_fmt
-    ctc = ws.cell(tot_row, 8, result.total_cost_sum)
-    ctc.alignment = align_right
-    ctc.number_format = money_fmt
-    cts = ws.cell(tot_row, 10, result.total_sale_sum)
-    cts.alignment = align_right
-    cts.number_format = money_fmt
-    for ci in range(2, 11):
-        ce = ws.cell(tot_row, ci)
-        ce.font = font_total
-        ce.fill = fill_total
-        ce.border = hdr_border
+        c_name.alignment = align_left
+        c_unit.alignment = align_left
+        c_code.alignment = align_right
+        c_code.number_format = "0"
+        c_price.alignment = align_right
+        c_price.number_format = "0"
+        c_cost.alignment = align_right
+        c_cost.number_format = "0"
+        c_qty.alignment = align_right
+        c_qty.number_format = qty_fmt
 
-    words_row = tot_row + 1
-    ws.row_dimensions[words_row].height = 20
-    ws.merge_cells(start_row=words_row, start_column=2, end_row=words_row, end_column=10)
-    cw = ws.cell(words_row, 2, int_to_russian_words(int(round(result.total_cost_sum))))
-    cw.font = font_words
-    cw.alignment = align_left
-
-    sig_row = words_row + 2
-    ws.cell(sig_row, 3, "Директор:").font = font_cell
-    ws.cell(sig_row, 5, "Получатель:").font = font_cell
-    ws.cell(sig_row + 2, 3, "Поставщик:").font = font_cell
-    stamp_now = format_local_dt(now_local(), "%H:%M:%S")
-    ws.cell(sig_row + 4, 3, f"Дата: {result.report_date} {stamp_now}").font = font_cell
+        for ci in range(1, 7):
+            ws.cell(row_idx, ci).font = font_cell
 
     # Sheet 2: Individual sticker log
     ws2 = wb.create_sheet(title="Cheklar tafsiloti")
