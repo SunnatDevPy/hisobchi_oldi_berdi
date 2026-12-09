@@ -95,8 +95,7 @@ def _render_norin_prompt_text(
         f"Kelish tani: <b>{format_uzs(ot_cost)} so'm/kg</b>\n"
         "• 🐂 <b>Norin mol go'shti</b> (<code>PLU 78</code> • Artikul <code>11045</code>) — "
         f"Kelish tani: <b>{format_uzs(mol_cost)} so'm/kg</b>\n"
-        "<i>(Chekdagi sotuv summasi hisoblanmaydi — faqat vazn × kelish tani! "
-        "Kassa balansiga ta'sir qilmaydi.)</i>\n\n"
+        "<i>(Kassa balansiga ta'sir qilmaydi.)</i>\n\n"
         f"{grp_line}\n"
         f"{excel_line}"
     )

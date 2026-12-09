@@ -479,7 +479,6 @@ def format_norin_written_report(
     out: List[str] = [
         f"🍜 <b>NORIN PRIXOD — {html.escape(dates_str)}</b>",
         f"💵 Kelish tani: Ot <b>{format_uzs(active.ot_cost_per_kg)}</b> • Mol <b>{format_uzs(active.mol_cost_per_kg)}</b> so'm/kg",
-        "<i>(Chekdagi sotuv summasi hisoblanmaydi — faqat vazn × kelish tani)</i>",
     ]
     if duplicate_photo:
         out.append("ℹ️ <i>Bu rasm avval ham o'qilgan — qayta qo'shilmadi.</i>")
