@@ -608,6 +608,29 @@ async def cb_group_quick_bind_leave(cb: CallbackQuery) -> None:
     await cb.answer("🚪 Guruhdan chiqarildi!" if left else "Bekor qilindi")
 
 
+@router.message(F.migrate_to_chat_id)
+async def on_group_migrated_to_supergroup(message: Message) -> None:
+    """Automatically update bound group chat_id when Telegram upgrades a basic group to a supergroup."""
+    old_id = int(message.chat.id)
+    new_id = int(message.migrate_to_chat_id)
+    async with async_session_maker() as db:
+        groups = await get_all_group_configs(db)
+        for role, cfg in groups.items():
+            if cfg and int(cfg.chat_id) == old_id:
+                await set_group_config(
+                    db,
+                    role=role,
+                    chat_id=new_id,
+                    title=message.chat.title or cfg.title or f"Guruh ({new_id})",
+                )
+                logger.info(
+                    "Auto-migrated bound group role=%s from %s to supergroup %s",
+                    role,
+                    old_id,
+                    new_id,
+                )
+
+
 @router.callback_query(F.data.startswith("grp:qbind:"))
 async def cb_group_quick_bind(cb: CallbackQuery) -> None:
     """Save auto-detected group role from quick-bind DM prompt."""
@@ -628,12 +651,26 @@ async def cb_group_quick_bind(cb: CallbackQuery) -> None:
     async with async_session_maker() as db:
         await set_group_config(db, role=role, chat_id=chat_id, title=title)
 
+    admin_warn = ""
+    if role in ("qassob", "norin", "ombor"):
+        try:
+            me = await cb.bot.get_me()
+            cm = await cb.bot.get_chat_member(chat_id, me.id)
+            if cm.status != "administrator" and not getattr(me, "can_read_all_group_messages", False):
+                admin_warn = (
+                    "\n\n⚠️ <b>DIQQAT:</b> Bot bu guruhda hali <b>Admin emas</b>!\n"
+                    "Guruhga tashlangan rasmlarni o'qiy olishi uchun botni ushbu guruhda "
+                    "<b>Admin</b> qiling (yoki @BotFather → Group Privacy → Turn off)."
+                )
+        except Exception:
+            pass
+
     username = await get_bot_username(cb.bot)
     status_text, q_on, n_on, o_on = await _render_groups_status_with_prefs()
     await _safe_edit(
         cb.message,
         f"✅ <b>{html.escape(title)}</b> (<code>{chat_id}</code>) — "
-        f"<b>{ROLE_TITLES.get(role, role)}</b> sifatida saqlandi!\n\n{status_text}",
+        f"<b>{ROLE_TITLES.get(role, role)}</b> sifatida saqlandi!{admin_warn}\n\n{status_text}",
         reply_markup=groups_config_kb(
             username, qassob_auto_read=q_on, norin_auto_read=n_on, ombor_auto_read=o_on
         ),
