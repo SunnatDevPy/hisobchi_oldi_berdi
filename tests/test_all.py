@@ -5379,11 +5379,18 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
             await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
             assert len(replies) == 4 and len(docs) == 1
 
+            # Matn OFF + Excel ON -> replies with status ack (deleted) + .xlsx ONLY (no written report)
+            async with maker() as db:
+                await set_app_setting(db, "qassob_text_enabled", "off")
+                await set_app_setting(db, "qassob_excel_enabled", "on")
+            await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
+            assert len(replies) == 5 and len(docs) == 2
+
             # Auto-read OFF -> does nothing
             async with maker() as db:
                 await set_app_setting(db, "qassob_group_auto_read", "off")
             await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
-            assert len(replies) == 4 and len(docs) == 1
+            assert len(replies) == 5 and len(docs) == 2
         finally:
             await eng.dispose()
 
@@ -5559,7 +5566,7 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
                     norin_replies.append(text)
                     return FakeNorinStatus(text)
 
-                async def reply_document(self, doc, caption="", parse_mode=None):
+                async def reply_document(self, doc, caption="", parse_mode=None, reply_markup=None):
                     norin_docs.append((doc.filename, caption))
 
             monkeypatch.undo()
@@ -5572,12 +5579,18 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
             assert len(norin_deleted) == 1 and "qabul qilindi, jarayonda" in norin_deleted[0].lower()
             assert len(norin_docs) == 0
 
-            # Excel ON -> sends written report + .xlsx
+            # Excel ON + Matn ON -> sends written report + .xlsx
             async with maker() as db:
                 await set_app_setting(db, "norin_excel_enabled", "on")
             await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
             assert len(norin_replies) == 4 and len(norin_docs) == 1
             assert norin_docs[0][0] == "Norin_Prixod_2026-12-08.xlsx"
+
+            # Matn OFF + Excel ON -> sends status ack (deleted) + .xlsx ONLY
+            async with maker() as db:
+                await set_app_setting(db, "norin_text_enabled", "off")
+            await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
+            assert len(norin_replies) == 5 and len(norin_docs) == 2
         finally:
             await eng.dispose()
 
@@ -5740,11 +5753,18 @@ def test_ombor_prixod_exact_nak953_mapping_excel_and_group_toggle(tmp_path, monk
             await ombor_handler.handle_ombor_group_photo(msg)
             assert len(replies) == 4 and len(docs) == 1
 
+            # Matn OFF + Excel ON -> status ack (deleted) + .xlsx ONLY (no written text)
+            async with maker() as db:
+                await set_app_setting(db, "ombor_text_enabled", "off")
+                await set_app_setting(db, "ombor_excel_enabled", "on")
+            await ombor_handler.handle_ombor_group_photo(msg)
+            assert len(replies) == 5 and len(docs) == 2
+
             # Group auto-read OFF -> ignored
             async with maker() as db:
                 await set_app_setting(db, "ombor_group_auto_read", "off")
             await ombor_handler.handle_ombor_group_photo(msg)
-            assert len(replies) == 4 and len(docs) == 1
+            assert len(replies) == 5 and len(docs) == 2
         finally:
             await eng.dispose()
 

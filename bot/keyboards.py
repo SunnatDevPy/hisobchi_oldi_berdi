@@ -1152,6 +1152,7 @@ def qassob_home_kb(
     auto_read_on: bool,
     bot_username: str = "hisobchi_my_own_bot",
     excel_enabled: bool = True,
+    text_enabled: bool = True,
 ) -> InlineKeyboardMarkup:
     """Inline controls on the 🥩 Qassob Prixod prompt screen."""
     rows: list[list[InlineKeyboardButton]] = []
@@ -1162,12 +1163,18 @@ def qassob_home_kb(
             else "🔴 Guruhdan avto-o'qish: O'CHIQ"
         )
         rows.append([InlineKeyboardButton(text=toggle_lbl, callback_data="qassob:toggle_auto")])
-        excel_lbl = (
-            "🟢 Excel (.xlsx) chiqarish: YOQILGAN"
-            if excel_enabled
-            else "🔴 Excel (.xlsx) chiqarish: O'CHIQ"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🟢 Matn: YOQ" if text_enabled else "🔴 Matn: O'CHIQ",
+                    callback_data="qassob:toggle_text",
+                ),
+                InlineKeyboardButton(
+                    text="🟢 Excel: YOQ" if excel_enabled else "🔴 Excel: O'CHIQ",
+                    callback_data="qassob:toggle_excel",
+                ),
+            ]
         )
-        rows.append([InlineKeyboardButton(text=excel_lbl, callback_data="qassob:toggle_excel")])
         if not group_bound:
             rows.append(
                 [
@@ -1186,6 +1193,7 @@ def ombor_home_kb(
     auto_read_on: bool,
     bot_username: str = "hisobchi_my_own_bot",
     excel_enabled: bool = True,
+    text_enabled: bool = True,
 ) -> InlineKeyboardMarkup:
     """Inline controls on the 📦 Ombor Rulet prompt screen."""
     rows: list[list[InlineKeyboardButton]] = []
@@ -1196,12 +1204,18 @@ def ombor_home_kb(
             else "🔴 Guruhdan avto-o'qish: O'CHIQ"
         )
         rows.append([InlineKeyboardButton(text=toggle_lbl, callback_data="ombor:toggle_auto")])
-        excel_lbl = (
-            "🟢 Excel (.xlsx) chiqarish: YOQILGAN"
-            if excel_enabled
-            else "🔴 Excel (.xlsx) chiqarish: O'CHIQ"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🟢 Matn: YOQ" if text_enabled else "🔴 Matn: O'CHIQ",
+                    callback_data="ombor:toggle_text",
+                ),
+                InlineKeyboardButton(
+                    text="🟢 Excel: YOQ" if excel_enabled else "🔴 Excel: O'CHIQ",
+                    callback_data="ombor:toggle_excel",
+                ),
+            ]
         )
-        rows.append([InlineKeyboardButton(text=excel_lbl, callback_data="ombor:toggle_excel")])
         if not group_bound:
             rows.append(
                 [
@@ -1221,9 +1235,10 @@ def norin_home_kb(
     ot_cost: float,
     mol_cost: float,
     bot_username: str = "hisobchi_my_own_bot",
-    excel_enabled: bool = True,
+    excel_enabled: bool = False,
+    text_enabled: bool = True,
 ) -> InlineKeyboardMarkup:
-    """Inline controls on the 🍜 Norin Prixod prompt screen (price edit + group/excel toggles)."""
+    """Inline controls on the 🍜 Norin Prixod prompt screen (price edit + group/text/excel toggles)."""
     rows: list[list[InlineKeyboardButton]] = []
     if is_admin:
         rows.append(
@@ -1244,12 +1259,18 @@ def norin_home_kb(
             else "🔴 Norin guruhdan o'qish: O'CHIQ"
         )
         rows.append([InlineKeyboardButton(text=toggle_lbl, callback_data="norin:toggle_auto")])
-        excel_lbl = (
-            "🟢 Excel (.xlsx) chiqarish: YOQILGAN"
-            if excel_enabled
-            else "🔴 Excel (.xlsx) chiqarish: O'CHIQ"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🟢 Matn: YOQ" if text_enabled else "🔴 Matn: O'CHIQ",
+                    callback_data="norin:toggle_text",
+                ),
+                InlineKeyboardButton(
+                    text="🟢 Excel: YOQ" if excel_enabled else "🔴 Excel: O'CHIQ",
+                    callback_data="norin:toggle_excel",
+                ),
+            ]
         )
-        rows.append([InlineKeyboardButton(text=excel_lbl, callback_data="norin:toggle_excel")])
         if not group_bound:
             rows.append(
                 [

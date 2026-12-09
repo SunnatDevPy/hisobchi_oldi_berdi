@@ -2750,6 +2750,9 @@ def create_api_app() -> FastAPI:
             qassob_excel = await get_app_setting(db, "qassob_excel_enabled", "on")
             norin_excel = await get_app_setting(db, "norin_excel_enabled", "off")
             ombor_excel = await get_app_setting(db, "ombor_excel_enabled", "on")
+            qassob_text = await get_app_setting(db, "qassob_text_enabled", "on")
+            norin_text = await get_app_setting(db, "norin_text_enabled", "on")
+            ombor_text = await get_app_setting(db, "ombor_text_enabled", "on")
             from services.norin_prixod import get_norin_cost_prices
 
             norin_ot_cost, norin_mol_cost = await get_norin_cost_prices(db)
@@ -2811,6 +2814,9 @@ def create_api_app() -> FastAPI:
                 "qassob_excel_enabled": (qassob_excel or "on").strip().lower() != "off",
                 "norin_excel_enabled": (norin_excel or "off").strip().lower() == "on",
                 "ombor_excel_enabled": (ombor_excel or "on").strip().lower() != "off",
+                "qassob_text_enabled": (qassob_text or "on").strip().lower() != "off",
+                "norin_text_enabled": (norin_text or "on").strip().lower() != "off",
+                "ombor_text_enabled": (ombor_text or "on").strip().lower() != "off",
                 "norin_ot_cost": norin_ot_cost,
                 "norin_mol_cost": norin_mol_cost,
             },
@@ -2944,24 +2950,28 @@ def create_api_app() -> FastAPI:
                     "ombor_group_auto_read",
                     "on" if payload.ombor_group_auto_read else "off",
                 )
-            if payload.qassob_excel_enabled is not None:
-                await set_app_setting(
-                    db,
-                    "qassob_excel_enabled",
-                    "on" if payload.qassob_excel_enabled else "off",
-                )
-            if payload.norin_excel_enabled is not None:
-                await set_app_setting(
-                    db,
-                    "norin_excel_enabled",
-                    "on" if payload.norin_excel_enabled else "off",
-                )
-            if payload.ombor_excel_enabled is not None:
-                await set_app_setting(
-                    db,
-                    "ombor_excel_enabled",
-                    "on" if payload.ombor_excel_enabled else "off",
-                )
+            for prefix, xls_req, txt_req, def_xls in (
+                ("qassob", payload.qassob_excel_enabled, payload.qassob_text_enabled, "on"),
+                ("norin", payload.norin_excel_enabled, payload.norin_text_enabled, "off"),
+                ("ombor", payload.ombor_excel_enabled, payload.ombor_text_enabled, "on"),
+            ):
+                if xls_req is None and txt_req is None:
+                    continue
+                cur_xls_raw = await get_app_setting(db, f"{prefix}_excel_enabled", def_xls)
+                cur_txt_raw = await get_app_setting(db, f"{prefix}_text_enabled", "on")
+                cur_xls = (cur_xls_raw or def_xls).strip().lower() == "on" if def_xls == "off" else (cur_xls_raw or "on").strip().lower() != "off"
+                cur_txt = (cur_txt_raw or "on").strip().lower() != "off"
+                next_xls = cur_xls if xls_req is None else bool(xls_req)
+                next_txt = cur_txt if txt_req is None else bool(txt_req)
+                if not next_xls and not next_txt:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Kamida bittasi (Matn yoki Excel) yoqilgan bo'lishi kerak!",
+                    )
+                if xls_req is not None:
+                    await set_app_setting(db, f"{prefix}_excel_enabled", "on" if next_xls else "off")
+                if txt_req is not None:
+                    await set_app_setting(db, f"{prefix}_text_enabled", "on" if next_txt else "off")
             if payload.norin_ot_cost is not None or payload.norin_mol_cost is not None:
                 from services.norin_prixod import set_norin_cost_price
 
@@ -3000,7 +3010,11 @@ def create_api_app() -> FastAPI:
         written_html = format_qassob_written_report(result, html_mode=True)
         async with async_session_maker() as db:
             excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
+            text_val = await get_app_setting(db, "qassob_text_enabled", "on")
         excel_on = (excel_val or "on").strip().lower() != "off"
+        text_on = (text_val or "on").strip().lower() != "off"
+        if not text_on and not excel_on:
+            text_on = True
         fname = f"Qassob_Prixod_{result.report_date}.xlsx"
 
         sent_tg = False
@@ -3011,7 +3025,8 @@ def create_api_app() -> FastAPI:
                 try:
                     from aiogram.types import BufferedInputFile
 
-                    await bot.send_message(user.user_id, written_html, parse_mode="HTML")
+                    if text_on:
+                        await bot.send_message(user.user_id, written_html, parse_mode="HTML")
                     if excel_on:
                         xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
                         await bot.send_document(
@@ -3132,7 +3147,11 @@ def create_api_app() -> FastAPI:
         async with async_session_maker() as db:
             ot_cost, mol_cost = await get_norin_cost_prices(db)
             excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
+            text_val = await get_app_setting(db, "norin_text_enabled", "on")
         excel_on = (excel_val or "off").strip().lower() == "on"
+        text_on = (text_val or "on").strip().lower() != "off"
+        if not text_on and not excel_on:
+            text_on = True
 
         result = build_norin_result(
             all_stickers,
@@ -3150,7 +3169,8 @@ def create_api_app() -> FastAPI:
             bot = get_bot()
             if bot is not None and user.user_id:
                 try:
-                    await bot.send_message(user.user_id, written_html, parse_mode="HTML")
+                    if text_on:
+                        await bot.send_message(user.user_id, written_html, parse_mode="HTML")
                     if excel_on:
                         xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, result)
                         await bot.send_document(
@@ -3229,7 +3249,11 @@ def create_api_app() -> FastAPI:
         written_html = format_ombor_written_report(result, html_mode=True)
         async with async_session_maker() as db:
             excel_val = await get_app_setting(db, "ombor_excel_enabled", "on")
+            text_val = await get_app_setting(db, "ombor_text_enabled", "on")
         excel_on = (excel_val or "on").strip().lower() != "off"
+        text_on = (text_val or "on").strip().lower() != "off"
+        if not text_on and not excel_on:
+            text_on = True
         inv_tag = f"_{result.invoice_number}" if result.invoice_number else ""
         safe_tag = "".join(c for c in inv_tag if c.isalnum() or c in ("-", "_"))
         fname = f"Ombor_Prixod_{result.report_date}{safe_tag}.xlsx"
@@ -3240,7 +3264,8 @@ def create_api_app() -> FastAPI:
             bot = get_bot()
             if bot is not None and user.user_id:
                 try:
-                    await bot.send_message(user.user_id, written_html, parse_mode="HTML")
+                    if text_on:
+                        await bot.send_message(user.user_id, written_html, parse_mode="HTML")
                     if excel_on:
                         xlsx_bytes = await asyncio.to_thread(build_ombor_prixod_excel, result)
                         await bot.send_document(

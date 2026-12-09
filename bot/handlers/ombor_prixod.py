@@ -44,21 +44,27 @@ logger = logging.getLogger("hisobot_bot.ombor_handler")
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
 
-async def _load_ombor_group_state() -> tuple[Optional[str], bool, bool, bool]:
-    """Return ``(group_title_or_none, is_bound, auto_read_on, excel_on)``."""
+async def _load_ombor_group_state() -> tuple[Optional[str], bool, bool, bool, bool]:
+    """Return ``(group_title_or_none, is_bound, auto_read_on, excel_on, text_on)``."""
     async with async_session_maker() as db:
         cfg = await get_group_config(db, "ombor")
         auto_val = await get_app_setting(db, "ombor_group_auto_read", "on")
         excel_val = await get_app_setting(db, "ombor_excel_enabled", "on")
+        text_val = await get_app_setting(db, "ombor_text_enabled", "on")
     bound = bool(cfg and cfg.chat_id)
     title = (cfg.title or str(cfg.chat_id)) if bound else None
     auto_on = (auto_val or "on").strip().lower() != "off"
     excel_on = (excel_val or "on").strip().lower() != "off"
-    return title, bound, auto_on, excel_on
+    text_on = (text_val or "on").strip().lower() != "off"
+    return title, bound, auto_on, excel_on, text_on
 
 
 def _render_ombor_prompt_text(
-    group_title: Optional[str], bound: bool, auto_on: bool, excel_on: bool = True
+    group_title: Optional[str],
+    bound: bool,
+    auto_on: bool,
+    excel_on: bool = True,
+    text_on: bool = True,
 ) -> str:
     grp_line = (
         f"🔗 Ombor Rulet guruhi: <b>{html.escape(group_title or '')}</b> "
@@ -66,10 +72,9 @@ def _render_ombor_prompt_text(
         if bound
         else "🔗 Ombor Rulet guruhi: <i>Hali ulanmagan</i>"
     )
-    excel_line = (
-        "📊 Excel (.xlsx): <b>🟢 YOQILGAN</b> (YesPOS import formati)"
-        if excel_on
-        else "📊 Excel (.xlsx): <b>🔴 O‘CHIQ</b> (faqat yozma hisob)"
+    out_line = (
+        f"📝 Matn: <b>{'🟢 YOQILGAN' if text_on else '🔴 O‘CHIQ'}</b>  •  "
+        f"📊 Excel (.xlsx): <b>{'🟢 YOQILGAN' if excel_on else '🔴 O‘CHIQ'}</b>"
     )
     return (
         "📦 <b>Ombor Rulet Prixod (OKA Nakladnoy → Artikul + Excel)</b>\n\n"
@@ -80,7 +85,7 @@ def _render_ombor_prompt_text(
         "2️⃣ YesPOS importga 1 ga 1 tayyor <b>.xlsx</b> Excel faylini chiqarib beradi.\n"
         "<i>(Kassa va hisob-kitob balansiga ta'sir qilmaydi)</i>\n\n"
         f"{grp_line}\n"
-        f"{excel_line}"
+        f"{out_line}"
     )
 
 
@@ -93,10 +98,10 @@ async def start_ombor_flow(
         await message.answer("🔒 Bu bo'lim faqat admin va kassir uchun.")
         return
     await state.set_state(OmborStates.waiting_ombor_photo)
-    grp_title, bound, auto_on, excel_on = await _load_ombor_group_state()
+    grp_title, bound, auto_on, excel_on, text_on = await _load_ombor_group_state()
     username = await get_bot_username(message.bot)
     await message.answer(
-        _render_ombor_prompt_text(grp_title, bound, auto_on, excel_on),
+        _render_ombor_prompt_text(grp_title, bound, auto_on, excel_on, text_on),
         parse_mode="HTML",
         reply_markup=ombor_home_kb(
             is_admin=is_admin_role(uid),
@@ -104,6 +109,7 @@ async def start_ombor_flow(
             auto_read_on=auto_on,
             bot_username=username,
             excel_enabled=excel_on,
+            text_enabled=text_on,
         ),
     )
     await message.answer(
@@ -125,11 +131,11 @@ async def cb_ombor_toggle_auto(cb: CallbackQuery) -> None:
         cur = await get_app_setting(db, "ombor_group_auto_read", "on")
         cur_on = (cur or "on").strip().lower() != "off"
         await set_app_setting(db, "ombor_group_auto_read", "off" if cur_on else "on")
-    grp_title, bound, auto_on, excel_on = await _load_ombor_group_state()
+    grp_title, bound, auto_on, excel_on, text_on = await _load_ombor_group_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_ombor_prompt_text(grp_title, bound, auto_on, excel_on),
+            _render_ombor_prompt_text(grp_title, bound, auto_on, excel_on, text_on),
             parse_mode="HTML",
             reply_markup=ombor_home_kb(
                 is_admin=True,
@@ -137,6 +143,7 @@ async def cb_ombor_toggle_auto(cb: CallbackQuery) -> None:
                 auto_read_on=auto_on,
                 bot_username=username,
                 excel_enabled=excel_on,
+                text_enabled=text_on,
             ),
         )
     await cb.answer(
@@ -146,19 +153,25 @@ async def cb_ombor_toggle_auto(cb: CallbackQuery) -> None:
     )
 
 
-@router.callback_query(F.data == "ombor:toggle_excel")
-async def cb_ombor_toggle_excel(cb: CallbackQuery) -> None:
+@router.callback_query(F.data == "ombor:toggle_text")
+async def cb_ombor_toggle_text(cb: CallbackQuery) -> None:
     if await deny_if_unauthorized(cb, ("admin",)):
         return
     async with async_session_maker() as db:
-        cur = await get_app_setting(db, "ombor_excel_enabled", "on")
-        cur_on = (cur or "on").strip().lower() != "off"
-        await set_app_setting(db, "ombor_excel_enabled", "off" if cur_on else "on")
-    grp_title, bound, auto_on, excel_on = await _load_ombor_group_state()
+        cur_txt = (await get_app_setting(db, "ombor_text_enabled", "on") or "on").strip().lower() != "off"
+        cur_xls = (await get_app_setting(db, "ombor_excel_enabled", "on") or "on").strip().lower() != "off"
+        if cur_txt and not cur_xls:
+            await cb.answer(
+                "⚠️ Kamida bittasi (Matn yoki Excel) yoqilgan bo'lishi kerak!",
+                show_alert=True,
+            )
+            return
+        await set_app_setting(db, "ombor_text_enabled", "off" if cur_txt else "on")
+    grp_title, bound, auto_on, excel_on, text_on = await _load_ombor_group_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_ombor_prompt_text(grp_title, bound, auto_on, excel_on),
+            _render_ombor_prompt_text(grp_title, bound, auto_on, excel_on, text_on),
             parse_mode="HTML",
             reply_markup=ombor_home_kb(
                 is_admin=True,
@@ -166,12 +179,49 @@ async def cb_ombor_toggle_excel(cb: CallbackQuery) -> None:
                 auto_read_on=auto_on,
                 bot_username=username,
                 excel_enabled=excel_on,
+                text_enabled=text_on,
+            ),
+        )
+    await cb.answer(
+        "🟢 Ombor Matn hisob YOQILDI!"
+        if text_on
+        else "🔴 Ombor Matn hisob O'CHIRILDI (faqat Excel)!"
+    )
+
+
+@router.callback_query(F.data == "ombor:toggle_excel")
+async def cb_ombor_toggle_excel(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        cur_xls = (await get_app_setting(db, "ombor_excel_enabled", "on") or "on").strip().lower() != "off"
+        cur_txt = (await get_app_setting(db, "ombor_text_enabled", "on") or "on").strip().lower() != "off"
+        if cur_xls and not cur_txt:
+            await cb.answer(
+                "⚠️ Kamida bittasi (Matn yoki Excel) yoqilgan bo'lishi kerak!",
+                show_alert=True,
+            )
+            return
+        await set_app_setting(db, "ombor_excel_enabled", "off" if cur_xls else "on")
+    grp_title, bound, auto_on, excel_on, text_on = await _load_ombor_group_state()
+    username = await get_bot_username(cb.bot)
+    with suppress(Exception):
+        await cb.message.edit_text(
+            _render_ombor_prompt_text(grp_title, bound, auto_on, excel_on, text_on),
+            parse_mode="HTML",
+            reply_markup=ombor_home_kb(
+                is_admin=True,
+                group_bound=bound,
+                auto_read_on=auto_on,
+                bot_username=username,
+                excel_enabled=excel_on,
+                text_enabled=text_on,
             ),
         )
     await cb.answer(
         "🟢 Ombor Excel (.xlsx) YOQILDI!"
         if excel_on
-        else "🔴 Ombor Excel (.xlsx) O'CHIRILDI (faqat yozma)!"
+        else "🔴 Ombor Excel (.xlsx) O'CHIRILDI (faqat Matn)!"
     )
 
 
@@ -198,9 +248,12 @@ async def _deliver_ombor_outputs(
     reply_in_thread: bool = False,
     restore_main_menu: bool = False,
     send_excel: bool = True,
+    send_text: bool = True,
 ) -> None:
-    """Send the formatted HTML written report and (when enabled) the 1-to-1 YesPOS import .xlsx."""
-    written_html = format_ombor_written_report(result, html_mode=True)
+    """Send the formatted HTML written report and/or the 1-to-1 YesPOS import .xlsx."""
+    if not send_text and not send_excel:
+        send_text = True
+    written_html = format_ombor_written_report(result, html_mode=True) if send_text else ""
     doc = None
     caption = ""
     if send_excel:
@@ -216,17 +269,24 @@ async def _deliver_ombor_outputs(
         )
 
     if reply_in_thread:
-        await target_msg.reply(written_html, parse_mode="HTML")
+        if send_text:
+            await target_msg.reply(written_html, parse_mode="HTML")
         if doc is not None:
             await target_msg.reply_document(doc, caption=caption, parse_mode="HTML")
     else:
-        await target_msg.answer(
-            written_html,
-            parse_mode="HTML",
-            reply_markup=main_menu_keyboard() if restore_main_menu else None,
-        )
+        if send_text:
+            await target_msg.answer(
+                written_html,
+                parse_mode="HTML",
+                reply_markup=main_menu_keyboard() if restore_main_menu else None,
+            )
         if doc is not None:
-            await target_msg.answer_document(doc, caption=caption, parse_mode="HTML")
+            await target_msg.answer_document(
+                doc,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=main_menu_keyboard() if (restore_main_menu and not send_text) else None,
+            )
 
 
 @router.message(
@@ -273,9 +333,16 @@ async def handle_private_ombor_photo(message: Message, state: FSMContext) -> Non
     await state.clear()
     async with async_session_maker() as db:
         excel_val = await get_app_setting(db, "ombor_excel_enabled", "on")
+        text_val = await get_app_setting(db, "ombor_text_enabled", "on")
     excel_on = (excel_val or "on").strip().lower() != "off"
+    text_on = (text_val or "on").strip().lower() != "off"
     await _deliver_ombor_outputs(
-        message, result, reply_in_thread=False, restore_main_menu=True, send_excel=excel_on
+        message,
+        result,
+        reply_in_thread=False,
+        restore_main_menu=True,
+        send_excel=excel_on,
+        send_text=text_on,
     )
 
 
@@ -310,7 +377,9 @@ async def handle_ombor_group_photo(message: Message) -> None:
         if (auto_val or "on").strip().lower() == "off":
             return
         excel_val = await get_app_setting(db, "ombor_excel_enabled", "on")
+        text_val = await get_app_setting(db, "ombor_text_enabled", "on")
     excel_on = (excel_val or "on").strip().lower() != "off"
+    text_on = (text_val or "on").strip().lower() != "off"
 
     wait_msg: Optional[Message] = None
     with suppress(Exception):
@@ -352,5 +421,10 @@ async def handle_ombor_group_photo(message: Message) -> None:
         return
 
     await _deliver_ombor_outputs(
-        message, result, reply_in_thread=True, restore_main_menu=False, send_excel=excel_on
+        message,
+        result,
+        reply_in_thread=True,
+        restore_main_menu=False,
+        send_excel=excel_on,
+        send_text=text_on,
     )

@@ -14223,6 +14223,9 @@ class _TelegramGroupsAndBotSettingsSheetState
     final qassobExcel = prefs['qassob_excel_enabled'] != false;
     final norinExcel = prefs['norin_excel_enabled'] == true;
     final omborExcel = prefs['ombor_excel_enabled'] != false;
+    final qassobText = prefs['qassob_text_enabled'] != false;
+    final norinText = prefs['norin_text_enabled'] != false;
+    final omborText = prefs['ombor_text_enabled'] != false;
     final calls = (aiStats['calls'] as num?)?.toInt() ?? 0;
     final monthTokens = (aiStats['month_tokens'] as num?)?.toInt() ?? 0;
 
@@ -14305,23 +14308,30 @@ class _TelegramGroupsAndBotSettingsSheetState
                         () => widget.api.updateBotPrefs(qassobGroupAutoRead: v),
                       ),
             ),
-            SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                "📊 Qassob Excel (.xlsx) chiqarish",
-                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-              ),
-              subtitle: const Text(
-                "O'chirilsa faqat yozma ro'yxat yuboriladi (YesPOS import faylisiz)",
-                style: TextStyle(fontSize: 12),
-              ),
-              value: qassobExcel,
-              onChanged: _busy
-                  ? null
-                  : (v) => _runAction(
-                        () => widget.api.updateBotPrefs(qassobExcelEnabled: v),
-                      ),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilterChip(
+                  label: const Text('📝 Matn'),
+                  selected: qassobText,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(qassobTextEnabled: v),
+                          ),
+                ),
+                FilterChip(
+                  label: const Text('📊 Excel (.xlsx)'),
+                  selected: qassobExcel,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(qassobExcelEnabled: v),
+                          ),
+                ),
+              ],
             ),
+            const SizedBox(height: 6),
             SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               title: const Text(
@@ -14339,23 +14349,30 @@ class _TelegramGroupsAndBotSettingsSheetState
                         () => widget.api.updateBotPrefs(norinGroupAutoRead: v),
                       ),
             ),
-            SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                "📊 Norin Excel (.xlsx) chiqarish",
-                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-              ),
-              subtitle: const Text(
-                "O'chirilsa faqat yozma hisob yuboriladi (YesPOS import faylisiz)",
-                style: TextStyle(fontSize: 12),
-              ),
-              value: norinExcel,
-              onChanged: _busy
-                  ? null
-                  : (v) => _runAction(
-                        () => widget.api.updateBotPrefs(norinExcelEnabled: v),
-                      ),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilterChip(
+                  label: const Text('📝 Matn'),
+                  selected: norinText,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(norinTextEnabled: v),
+                          ),
+                ),
+                FilterChip(
+                  label: const Text('📊 Excel (.xlsx)'),
+                  selected: norinExcel,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(norinExcelEnabled: v),
+                          ),
+                ),
+              ],
             ),
+            const SizedBox(height: 6),
             SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               title: const Text(
@@ -14373,22 +14390,28 @@ class _TelegramGroupsAndBotSettingsSheetState
                         () => widget.api.updateBotPrefs(omborGroupAutoRead: v),
                       ),
             ),
-            SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                "📊 Ombor Rulet Excel (.xlsx) chiqarish",
-                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-              ),
-              subtitle: const Text(
-                "O'chirilsa faqat yozma ro'yxat yuboriladi (YesPOS import faylisiz)",
-                style: TextStyle(fontSize: 12),
-              ),
-              value: omborExcel,
-              onChanged: _busy
-                  ? null
-                  : (v) => _runAction(
-                        () => widget.api.updateBotPrefs(omborExcelEnabled: v),
-                      ),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilterChip(
+                  label: const Text('📝 Matn'),
+                  selected: omborText,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(omborTextEnabled: v),
+                          ),
+                ),
+                FilterChip(
+                  label: const Text('📊 Excel (.xlsx)'),
+                  selected: omborExcel,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(omborExcelEnabled: v),
+                          ),
+                ),
+              ],
             ),
             if (arEnabled) ...[
               const SizedBox(height: 6),

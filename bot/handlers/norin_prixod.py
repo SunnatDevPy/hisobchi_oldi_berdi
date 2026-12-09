@@ -56,17 +56,19 @@ _ALBUM_BUFFERS: Dict[str, List[Message]] = {}
 _ALBUM_TASKS: Dict[str, asyncio.Task] = {}
 
 
-async def _load_norin_state() -> Tuple[Optional[str], bool, bool, float, float, bool]:
+async def _load_norin_state() -> Tuple[Optional[str], bool, bool, float, float, bool, bool]:
     async with async_session_maker() as db:
         cfg = await get_group_config(db, "norin")
         auto_val = await get_app_setting(db, "norin_group_auto_read", "on")
         excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
+        text_val = await get_app_setting(db, "norin_text_enabled", "on")
         ot_cost, mol_cost = await get_norin_cost_prices(db)
     bound = bool(cfg and cfg.chat_id)
     title = (cfg.title or str(cfg.chat_id)) if bound else None
     auto_on = (auto_val or "on").strip().lower() != "off"
     excel_on = (excel_val or "off").strip().lower() == "on"
-    return title, bound, auto_on, ot_cost, mol_cost, excel_on
+    text_on = (text_val or "on").strip().lower() != "off"
+    return title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on
 
 
 def _render_norin_prompt_text(
@@ -75,7 +77,8 @@ def _render_norin_prompt_text(
     auto_on: bool,
     ot_cost: float,
     mol_cost: float,
-    excel_on: bool = True,
+    excel_on: bool = False,
+    text_on: bool = True,
 ) -> str:
     grp_line = (
         f"🔗 Norin guruhi: <b>{html.escape(group_title or '')}</b> "
@@ -83,10 +86,9 @@ def _render_norin_prompt_text(
         if bound
         else "🔗 Norin guruhi: <i>Hali ulanmagan</i>"
     )
-    excel_line = (
-        "📊 Excel (.xlsx): <b>🟢 YOQILGAN</b> (YesPOS import formati)"
-        if excel_on
-        else "📊 Excel (.xlsx): <b>🔴 O‘CHIQ</b> (faqat yozma hisob)"
+    out_line = (
+        f"📝 Matn: <b>{'🟢 YOQILGAN' if text_on else '🔴 O‘CHIQ'}</b>  •  "
+        f"📊 Excel (.xlsx): <b>{'🟢 YOQILGAN' if excel_on else '🔴 O‘CHIQ'}</b>"
     )
     return (
         "🍜 <b>Norin Prixod (Tarozi cheki → Kelish hisob + Excel)</b>\n\n"
@@ -97,7 +99,7 @@ def _render_norin_prompt_text(
         f"Kelish tani: <b>{format_uzs(mol_cost)} so'm/kg</b>\n"
         "<i>(Kassa balansiga ta'sir qilmaydi.)</i>\n\n"
         f"{grp_line}\n"
-        f"{excel_line}"
+        f"{out_line}"
     )
 
 
@@ -110,10 +112,10 @@ async def start_norin_flow(
         await message.answer("🔒 Bu bo'lim faqat admin va kassir uchun.")
         return
     await state.set_state(NorinStates.waiting_norin_photo)
-    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on = await _load_norin_state()
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on = await _load_norin_state()
     username = await get_bot_username(message.bot)
     await message.answer(
-        _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on),
+        _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
         parse_mode="HTML",
         reply_markup=norin_home_kb(
             is_admin=is_admin_role(uid),
@@ -123,6 +125,7 @@ async def start_norin_flow(
             mol_cost=mol_cost,
             bot_username=username,
             excel_enabled=excel_on,
+            text_enabled=text_on,
         ),
     )
     await message.answer(
@@ -144,11 +147,11 @@ async def cb_norin_toggle_auto(cb: CallbackQuery) -> None:
         cur = await get_app_setting(db, "norin_group_auto_read", "on")
         cur_on = (cur or "on").strip().lower() != "off"
         await set_app_setting(db, "norin_group_auto_read", "off" if cur_on else "on")
-    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on = await _load_norin_state()
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on = await _load_norin_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on),
+            _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
             parse_mode="HTML",
             reply_markup=norin_home_kb(
                 is_admin=True,
@@ -158,6 +161,7 @@ async def cb_norin_toggle_auto(cb: CallbackQuery) -> None:
                 mol_cost=mol_cost,
                 bot_username=username,
                 excel_enabled=excel_on,
+                text_enabled=text_on,
             ),
         )
     await cb.answer(
@@ -167,19 +171,25 @@ async def cb_norin_toggle_auto(cb: CallbackQuery) -> None:
     )
 
 
-@router.callback_query(F.data == "norin:toggle_excel")
-async def cb_norin_toggle_excel(cb: CallbackQuery) -> None:
+@router.callback_query(F.data == "norin:toggle_text")
+async def cb_norin_toggle_text(cb: CallbackQuery) -> None:
     if await deny_if_unauthorized(cb, ("admin",)):
         return
     async with async_session_maker() as db:
-        cur = await get_app_setting(db, "norin_excel_enabled", "off")
-        cur_on = (cur or "off").strip().lower() == "on"
-        await set_app_setting(db, "norin_excel_enabled", "off" if cur_on else "on")
-    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on = await _load_norin_state()
+        cur_txt = (await get_app_setting(db, "norin_text_enabled", "on") or "on").strip().lower() != "off"
+        cur_xls = (await get_app_setting(db, "norin_excel_enabled", "off") or "off").strip().lower() == "on"
+        if cur_txt and not cur_xls:
+            await cb.answer(
+                "⚠️ Kamida bittasi (Matn yoki Excel) yoqilgan bo'lishi kerak!",
+                show_alert=True,
+            )
+            return
+        await set_app_setting(db, "norin_text_enabled", "off" if cur_txt else "on")
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on = await _load_norin_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on),
+            _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
             parse_mode="HTML",
             reply_markup=norin_home_kb(
                 is_admin=True,
@@ -189,12 +199,51 @@ async def cb_norin_toggle_excel(cb: CallbackQuery) -> None:
                 mol_cost=mol_cost,
                 bot_username=username,
                 excel_enabled=excel_on,
+                text_enabled=text_on,
+            ),
+        )
+    await cb.answer(
+        "🟢 Norin Matn hisob YOQILDI!"
+        if text_on
+        else "🔴 Norin Matn hisob O'CHIRILDI (faqat Excel)!"
+    )
+
+
+@router.callback_query(F.data == "norin:toggle_excel")
+async def cb_norin_toggle_excel(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        cur_xls = (await get_app_setting(db, "norin_excel_enabled", "off") or "off").strip().lower() == "on"
+        cur_txt = (await get_app_setting(db, "norin_text_enabled", "on") or "on").strip().lower() != "off"
+        if cur_xls and not cur_txt:
+            await cb.answer(
+                "⚠️ Kamida bittasi (Matn yoki Excel) yoqilgan bo'lishi kerak!",
+                show_alert=True,
+            )
+            return
+        await set_app_setting(db, "norin_excel_enabled", "off" if cur_xls else "on")
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on = await _load_norin_state()
+    username = await get_bot_username(cb.bot)
+    with suppress(Exception):
+        await cb.message.edit_text(
+            _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
+            parse_mode="HTML",
+            reply_markup=norin_home_kb(
+                is_admin=True,
+                group_bound=bound,
+                auto_read_on=auto_on,
+                ot_cost=ot_cost,
+                mol_cost=mol_cost,
+                bot_username=username,
+                excel_enabled=excel_on,
+                text_enabled=text_on,
             ),
         )
     await cb.answer(
         "🟢 Norin Excel (.xlsx) YOQILDI!"
         if excel_on
-        else "🔴 Norin Excel (.xlsx) O'CHIRILDI (faqat yozma)!"
+        else "🔴 Norin Excel (.xlsx) O'CHIRILDI (faqat Matn)!"
     )
 
 
@@ -233,12 +282,12 @@ async def process_norin_cost_input(message: Message, state: FSMContext) -> None:
         ot_cost, mol_cost = await set_norin_cost_price(db, kind, parsed)
 
     await state.set_state(NorinStates.waiting_norin_photo)
-    grp_title, bound, auto_on, _, _, excel_on = await _load_norin_state()
+    grp_title, bound, auto_on, _, _, excel_on, text_on = await _load_norin_state()
     username = await get_bot_username(message.bot)
     lbl = "Norin ot go'shti" if kind == "ot" else "Norin mol go'shti"
     await message.answer(
         f"✅ <b>{lbl}</b> kelish tani <b>{format_uzs(parsed)} so'm/kg</b> qilib saqlandi!\n\n"
-        + _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on),
+        + _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
         parse_mode="HTML",
         reply_markup=norin_home_kb(
             is_admin=True,
@@ -248,6 +297,7 @@ async def process_norin_cost_input(message: Message, state: FSMContext) -> None:
             mol_cost=mol_cost,
             bot_username=username,
             excel_enabled=excel_on,
+            text_enabled=text_on,
         ),
     )
 
@@ -317,11 +367,14 @@ async def _process_norin_messages(
     daily_stickers: List[NorinStickerItem] = []
 
     excel_on = False
+    text_on = True
     try:
         async with async_session_maker() as db:
             ot_cost, mol_cost = await get_norin_cost_prices(db)
             excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
+            text_val = await get_app_setting(db, "norin_text_enabled", "on")
             excel_on = (excel_val or "off").strip().lower() == "on"
+            text_on = (text_val or "on").strip().lower() != "off"
 
         for msg in messages:
             img_bytes, uniq_id = await _download_image_with_uid(msg)
@@ -390,12 +443,18 @@ async def _process_norin_messages(
             mol_cost_per_kg=mol_cost,
         )
 
+    if not text_on and not excel_on:
+        text_on = True
     export_res = daily_res if (daily_res and daily_res.total_stickers >= batch_res.total_stickers) else batch_res
-    written_html = format_norin_written_report(
-        batch_res,
-        daily_result=daily_res,
-        html_mode=True,
-        duplicate_photo=any_dup,
+    written_html = (
+        format_norin_written_report(
+            batch_res,
+            daily_result=daily_res,
+            html_mode=True,
+            duplicate_photo=any_dup,
+        )
+        if text_on
+        else ""
     )
     doc = None
     caption = ""
@@ -410,19 +469,31 @@ async def _process_norin_messages(
         )
 
     if is_group:
-        await anchor.reply(
-            written_html,
-            parse_mode="HTML",
-            reply_markup=norin_result_kb(anchor.chat.id, export_res.report_date),
-        )
+        if text_on:
+            await anchor.reply(
+                written_html,
+                parse_mode="HTML",
+                reply_markup=norin_result_kb(anchor.chat.id, export_res.report_date),
+            )
         if doc is not None:
-            await anchor.reply_document(doc, caption=caption, parse_mode="HTML")
+            await anchor.reply_document(
+                doc,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=norin_result_kb(anchor.chat.id, export_res.report_date) if not text_on else None,
+            )
     else:
         if state is not None:
             await state.clear()
-        await anchor.answer(written_html, parse_mode="HTML", reply_markup=main_menu_keyboard())
+        if text_on:
+            await anchor.answer(written_html, parse_mode="HTML", reply_markup=main_menu_keyboard())
         if doc is not None:
-            await anchor.answer_document(doc, caption=caption, parse_mode="HTML")
+            await anchor.answer_document(
+                doc,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=main_menu_keyboard() if not text_on else None,
+            )
 
 
 def _schedule_album_flush(
