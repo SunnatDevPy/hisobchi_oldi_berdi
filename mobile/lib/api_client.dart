@@ -1719,9 +1719,15 @@ class HisobchiApiClient {
     return (data['message'] ?? '✅ Guruh ulandi!').toString();
   }
 
-  Future<String> unbindTelegramGroup(String role) async {
+  Future<String> unbindTelegramGroup(
+    String role, {
+    bool leaveChat = false,
+  }) async {
     final res = await _http
-        .delete(_uri('/settings/groups/$role'), headers: _headers())
+        .delete(
+          _uri('/settings/groups/$role?leave_chat=$leaveChat'),
+          headers: _headers(),
+        )
         .timeout(const Duration(seconds: 12));
     final data = _decodeJson(res);
     return (data['message'] ?? 'Guruh uzildi').toString();

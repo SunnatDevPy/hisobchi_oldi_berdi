@@ -2862,16 +2862,45 @@ def create_api_app() -> FastAPI:
     @app.delete("/settings/groups/{role}")
     async def unbind_telegram_group_endpoint(
         role: str,
+        leave_chat: bool = Query(default=False),
         user: AuthenticatedUser = Depends(get_current_user),
     ) -> dict:
         _require_admin_user(user)
         if role not in _GROUP_ROLE_TITLES:
             raise HTTPException(status_code=400, detail="Noto'g'ri guruh turi")
         async with async_session_maker() as db:
+            all_groups = await get_all_group_configs(db)
+            cfg = all_groups.get(role)
+            if cfg is None or not cfg.chat_id:
+                raise HTTPException(status_code=404, detail="Guruh avval ham bog'lanmagan")
+            chat_id = int(cfg.chat_id)
+            other_uses_same = any(
+                r != role and c and int(c.chat_id) == chat_id for r, c in all_groups.items()
+            )
             deleted = await delete_group_config(db, role)
         if not deleted:
             raise HTTPException(status_code=404, detail="Guruh avval ham bog'lanmagan")
-        return {"ok": True, "role": role, "message": "Guruh ulanishi uzildi"}
+
+        left = False
+        if leave_chat and not other_uses_same:
+            bot = get_bot()
+            if bot is not None and hasattr(bot, "leave_chat"):
+                try:
+                    await bot.leave_chat(chat_id)
+                    left = True
+                except Exception as exc:
+                    logger.warning("API leave_chat(%s) failed: %s", chat_id, exc)
+
+        msg = (
+            "🚪 Guruh ulanishi uzildi va bot guruhdan chiqarildi"
+            if left
+            else (
+                "🔗 Guruh ulanishi uzildi (boshqa vazifa ham shu guruhga ulangan, bot guruhda qoldi)"
+                if (leave_chat and other_uses_same)
+                else "Guruh ulanishi uzildi"
+            )
+        )
+        return {"ok": True, "role": role, "left_chat": left, "message": msg}
 
     @app.post("/settings/groups/{role}/test")
     async def test_telegram_group_endpoint(

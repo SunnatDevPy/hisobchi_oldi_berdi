@@ -1093,6 +1093,12 @@ def groups_config_kb(
             ],
             [
                 InlineKeyboardButton(
+                    text="🚪 Guruhdan chiqarish / uzish",
+                    callback_data="grp:unbind_menu",
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="🧪 Guruhlarga test xabar yuborish",
                     callback_data="grp:test_ping",
                 )
@@ -1146,6 +1152,44 @@ def quick_bind_group_kb(chat_id: int) -> InlineKeyboardMarkup:
     )
 
 
+def group_unbind_list_kb(bound_groups: list[tuple[str, str, str]]) -> InlineKeyboardMarkup:
+    """List currently bound groups so admin can pick one to unbind / leave."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for role, role_title, chat_title in bound_groups:
+        short_title = (chat_title or "")[:24]
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"🚪 {role_title} ({short_title})",
+                    callback_data=f"grp:unbind_pick:{role}",
+                )
+            ]
+        )
+    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="set:groups")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def group_unbind_confirm_kb(role: str) -> InlineKeyboardMarkup:
+    """Two-choice confirmation: unbind DB only vs unbind + bot leaves Telegram group."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔗 Faqat ulanishni uzish",
+                    callback_data=f"grp:do_unbind:{role}:keep",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🚪 Uzish + Botni guruhdan chiqarish",
+                    callback_data=f"grp:do_unbind:{role}:leave",
+                )
+            ],
+            [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="set:groups")],
+        ]
+    )
+
+
 def qassob_home_kb(
     is_admin: bool,
     group_bound: bool,
@@ -1181,6 +1225,15 @@ def qassob_home_kb(
                     InlineKeyboardButton(
                         text="➕ 🥩 Qassoblar guruhiga ulash (Admin)",
                         url=build_add_to_group_url(bot_username, "qassob"),
+                    )
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="🚪 Guruhdan chiqarish / uzish",
+                        callback_data="grp:unbind_pick:qassob",
                     )
                 ]
             )
@@ -1222,6 +1275,15 @@ def ombor_home_kb(
                     InlineKeyboardButton(
                         text="➕ 📦 Ombor Rulet guruhiga ulash (Admin)",
                         url=build_add_to_group_url(bot_username, "ombor"),
+                    )
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="🚪 Guruhdan chiqarish / uzish",
+                        callback_data="grp:unbind_pick:ombor",
                     )
                 ]
             )
@@ -1277,6 +1339,15 @@ def norin_home_kb(
                     InlineKeyboardButton(
                         text="➕ 🍜 Norin guruhiga ulash (Admin)",
                         url=build_add_to_group_url(bot_username, "norin"),
+                    )
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="🚪 Guruhdan chiqarish / uzish",
+                        callback_data="grp:unbind_pick:norin",
                     )
                 ]
             )

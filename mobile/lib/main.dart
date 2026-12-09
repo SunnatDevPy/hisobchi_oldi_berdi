@@ -13987,26 +13987,49 @@ class _TelegramGroupsAndBotSettingsSheetState
     final role = (grp['role'] ?? '').toString();
     final roleTitle = (grp['role_title'] ?? role).toString();
     final title = (grp['title'] ?? '').toString();
+    var leaveChat = false;
     final ok = await showDialog<bool>(
       context: context,
-      builder: (dlgCtx) => AlertDialog(
-        title: Text('$roleTitle uzilsinmi?'),
-        content: Text('«$title» guruhini ushbu vazifadan uzmoqchimisiz?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dlgCtx).pop(false),
-            child: const Text('Bekor'),
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: Text('$roleTitle uzilsinmi?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('«$title» guruhini ushbu vazifadan uzmoqchimisiz?'),
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text(
+                  'Botni Telegram guruhdan ham chiqarish',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+                value: leaveChat,
+                onChanged: (v) => setDlgState(() => leaveChat = v ?? false),
+              ),
+            ],
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppTokens.dangerRed),
-            onPressed: () => Navigator.of(dlgCtx).pop(true),
-            child: const Text('Ha, uzilsin'),
-          ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dlgCtx).pop(false),
+              child: const Text('Bekor'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppTokens.dangerRed),
+              onPressed: () => Navigator.of(dlgCtx).pop(true),
+              child: Text(leaveChat ? 'Uzish va chiqarish' : 'Ha, uzilsin'),
+            ),
+          ],
+        ),
       ),
     );
     if (ok != true || !mounted) return;
-    await _runAction(() => widget.api.unbindTelegramGroup(role));
+    await _runAction(
+      () => widget.api.unbindTelegramGroup(role, leaveChat: leaveChat),
+    );
   }
 
   Future<void> _openAddRoleDialog() async {

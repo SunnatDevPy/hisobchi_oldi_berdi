@@ -5769,3 +5769,70 @@ def test_ombor_prixod_exact_nak953_mapping_excel_and_group_toggle(tmp_path, monk
             await eng.dispose()
 
     asyncio.run(scenario())
+
+
+def test_group_unbind_and_leave_chat_flow(tmp_path, monkeypatch):
+    """Verify bot group unbind supports keep vs leave_chat and protects shared groups."""
+    from types import SimpleNamespace
+    import bot.handlers.settings_groups as sg
+    from database.crud import get_group_config, set_group_config
+
+    async def scenario():
+        db_file = tmp_path / "unbind_leave.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(sg, "async_session_maker", maker)
+        monkeypatch.setattr(sg, "deny_if_unauthorized", lambda *_a, **_kw: asyncio.sleep(0, result=False))
+        monkeypatch.setattr(sg, "get_bot_username", lambda _b: asyncio.sleep(0, result="hisobchi_test_bot"))
+        try:
+            async with maker() as db:
+                await set_group_config(db, "qassob", -100111, "Qassob Guruhi")
+                await set_group_config(db, "norin", -100222, "Norin Guruhi")
+                # Shared chat across 2 roles
+                await set_group_config(db, "ombor", -100333, "Shared Guruh")
+                await set_group_config(db, "kassa", -100333, "Shared Guruh")
+
+            left_chats = []
+            answers = []
+
+            class FakeBot:
+                async def leave_chat(self, chat_id):
+                    left_chats.append(chat_id)
+
+            class FakeMsg:
+                async def edit_text(self, *_a, **_kw):
+                    pass
+
+            def make_cb(data):
+                async def _ans(text="", **_kw):
+                    answers.append(text)
+                return SimpleNamespace(
+                    data=data,
+                    bot=FakeBot(),
+                    message=FakeMsg(),
+                    from_user=SimpleNamespace(id=1),
+                    answer=_ans,
+                )
+
+            # 1. keep -> removes qassob from DB without calling leave_chat
+            await sg.cb_group_do_unbind(make_cb("grp:do_unbind:qassob:keep"))
+            assert left_chats == []
+            async with maker() as db:
+                assert await get_group_config(db, "qassob") is None
+
+            # 2. leave -> removes norin from DB AND calls leave_chat(-100222)
+            await sg.cb_group_do_unbind(make_cb("grp:do_unbind:norin:leave"))
+            assert left_chats == [-100222]
+            async with maker() as db:
+                assert await get_group_config(db, "norin") is None
+
+            # 3. leave on shared chat -> removes ombor from DB but does NOT leave -100333 (kassa still bound)
+            await sg.cb_group_do_unbind(make_cb("grp:do_unbind:ombor:leave"))
+            assert left_chats == [-100222]
+            async with maker() as db:
+                assert await get_group_config(db, "ombor") is None
+                assert await get_group_config(db, "kassa") is not None
+        finally:
+            await eng.dispose()
+
+    asyncio.run(scenario())

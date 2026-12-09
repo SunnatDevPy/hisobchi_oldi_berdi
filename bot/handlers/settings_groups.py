@@ -42,6 +42,8 @@ from bot.keyboards import (
     delete_confirm_kb,
     export_range_kb,
     get_webapp_url,
+    group_unbind_confirm_kb,
+    group_unbind_list_kb,
     groups_config_kb,
     history_detail_kb,
     history_feed_kb,
@@ -62,6 +64,7 @@ from database.crud import (
     add_or_update_supplier,
     append_supplier_alias,
     compute_session_summary,
+    delete_group_config,
     delete_supplier,
     delete_user_role,
     format_local_dt,
@@ -1030,6 +1033,112 @@ async def process_group_chat_id(message: Message, state: FSMContext) -> None:
         parse_mode="HTML",
         reply_markup=main_menu_keyboard(),
     )
+
+
+@router.callback_query(F.data == "grp:unbind_menu")
+async def cb_group_unbind_menu(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        groups = await get_all_group_configs(db)
+    bound_list: list[tuple[str, str, str]] = []
+    for role, role_title in ROLE_TITLES.items():
+        cfg = groups.get(role)
+        if cfg and cfg.chat_id:
+            bound_list.append((role, role_title, cfg.title or str(cfg.chat_id)))
+    if not bound_list:
+        await cb.answer("ℹ️ Hozircha ulangan guruh yo'q.", show_alert=True)
+        return
+    await _safe_edit(
+        cb.message,
+        "🚪 <b>Guruhdan chiqarish / uzish</b>\n\n"
+        "Qaysi ulangan guruhni uzmoqchi yoki botni chiqarmoqchisiz?",
+        reply_markup=group_unbind_list_kb(bound_list),
+    )
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("grp:unbind_pick:"))
+async def cb_group_unbind_pick(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    role = cb.data.split(":")[-1]
+    if role not in ROLE_TITLES:
+        await cb.answer("Noto'g'ri guruh turi", show_alert=True)
+        return
+    async with async_session_maker() as db:
+        groups = await get_all_group_configs(db)
+    cfg = groups.get(role)
+    if cfg is None or not cfg.chat_id:
+        await cb.answer("ℹ️ Ushbu guruh ulanmagan.", show_alert=True)
+        return
+    await _safe_edit(
+        cb.message,
+        f"🚪 <b>{ROLE_TITLES[role]}</b>\n"
+        f"💬 Guruh: <b>{html.escape(cfg.title or str(cfg.chat_id))}</b> (<code>{cfg.chat_id}</code>)\n\n"
+        "Qanday bajarilsin?\n"
+        "• <b>Faqat ulanishni uzish</b> — bot guruhda qoladi, lekin hisobot/rasm o'qimaydi.\n"
+        "• <b>Uzish + Botni guruhdan chiqarish</b> — ulanish uziladi va bot Telegram guruhdan chiqib ketadi.",
+        reply_markup=group_unbind_confirm_kb(role),
+    )
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("grp:do_unbind:"))
+async def cb_group_do_unbind(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    parts = cb.data.split(":")
+    if len(parts) < 4:
+        await cb.answer()
+        return
+    role = parts[2]
+    mode = parts[3]  # "keep" or "leave"
+    if role not in ROLE_TITLES:
+        await cb.answer("Noto'g'ri guruh turi", show_alert=True)
+        return
+
+    async with async_session_maker() as db:
+        groups = await get_all_group_configs(db)
+        cfg = groups.get(role)
+        if cfg is None or not cfg.chat_id:
+            await cb.answer("ℹ️ Guruh avval ham uzilgan.", show_alert=True)
+            return
+        chat_id = int(cfg.chat_id)
+        chat_title = cfg.title or str(chat_id)
+        other_uses_same_chat = any(
+            r != role and c and int(c.chat_id) == chat_id for r, c in groups.items()
+        )
+        await delete_group_config(db, role)
+
+    left_ok = False
+    leave_note = ""
+    if mode == "leave":
+        if other_uses_same_chat:
+            leave_note = "\nℹ️ <i>Ushbu guruh boshqa vazifaga ham ulangan, shuning uchun bot guruhda qoldirildi.</i>"
+        else:
+            try:
+                await cb.bot.leave_chat(chat_id)
+                left_ok = True
+            except Exception as exc:
+                logger.warning("leave_chat(%s) failed: %s", chat_id, exc)
+                leave_note = f"\n⚠️ <i>Bot guruhdan chiqa olmadi ({html.escape(str(exc))}), lekin ulanish uzildi.</i>"
+
+    text, q_on, n_on, o_on = await _render_groups_status_with_prefs()
+    username = await get_bot_username(cb.bot)
+    summary_line = (
+        f"🚪 <b>{html.escape(chat_title)}</b> — <b>{ROLE_TITLES[role]}</b> dan uzildi va bot guruhdan chiqarildi!"
+        if left_ok
+        else f"🔗 <b>{html.escape(chat_title)}</b> — <b>{ROLE_TITLES[role]}</b> dan uzildi!"
+    )
+    await _safe_edit(
+        cb.message,
+        f"{summary_line}{leave_note}\n\n{text}",
+        reply_markup=groups_config_kb(
+            username, qassob_auto_read=q_on, norin_auto_read=n_on, ombor_auto_read=o_on
+        ),
+    )
+    await cb.answer("🚪 Guruhdan chiqarildi!" if left_ok else "✅ Guruh ulanishi uzildi!")
 
 
 @router.callback_query(F.data == "grp:test_ping")
