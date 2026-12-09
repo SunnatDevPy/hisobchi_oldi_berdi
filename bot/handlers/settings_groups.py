@@ -443,6 +443,38 @@ async def cmd_set_norin_group(message: Message) -> None:
     await _bind_group_command(message, "norin")
 
 
+@router.message(Command("set_ombor_group"))
+async def cmd_set_ombor_group(message: Message) -> None:
+    await _bind_group_command(message, "ombor")
+
+
+@router.message(Command("bind"), F.chat.type.in_({"group", "supergroup"}))
+async def cmd_bind_group_dm_picker(message: Message) -> None:
+    """Send a private-only role picker to the admin when /bind is sent inside any group."""
+    user_id = message.from_user.id if message.from_user else None
+    is_real_admin = bool(user_id and user_id != ANONYMOUS_ADMIN_BOT_ID and is_admin_role(user_id))
+    is_anon = user_id == ANONYMOUS_ADMIN_BOT_ID
+    if not (is_real_admin or is_anon):
+        return
+    with suppress(Exception):
+        await message.delete()
+    recipients = [user_id] if is_real_admin else list(get_settings().admin_id_list)
+    title = message.chat.title or f"Guruh ({message.chat.id})"
+    for rid in recipients:
+        with suppress(Exception):
+            await message.bot.send_message(
+                chat_id=rid,
+                text=(
+                    f"📌 <b>Guruhni ulash</b>\n"
+                    f"💬 Nomi: <b>{html.escape(title)}</b>\n"
+                    f"🆔 Chat ID: <code>{message.chat.id}</code>\n\n"
+                    "Ushbu guruhni qaysi vazifa (pozitsiya) uchun saqlaymiz?"
+                ),
+                parse_mode="HTML",
+                reply_markup=quick_bind_group_kb(message.chat.id, include_cancel=True),
+            )
+
+
 @router.message(Command("group_id"))
 async def cmd_group_id(message: Message) -> None:
     if not is_authorized(message.from_user.id if message.from_user else None):
@@ -474,7 +506,7 @@ async def cmd_start_group_bind(message: Message, command: CommandObject) -> None
 
     if user_id and user_id != ANONYMOUS_ADMIN_BOT_ID:
         try:
-            status_text, q_on, n_on = await _render_groups_status_with_prefs()
+            status_text, q_on, n_on, o_on = await _render_groups_status_with_prefs()
             username = await get_bot_username(message.bot)
             await message.bot.send_message(
                 chat_id=user_id,
@@ -485,7 +517,7 @@ async def cmd_start_group_bind(message: Message, command: CommandObject) -> None
                 ),
                 parse_mode="HTML",
                 reply_markup=groups_config_kb(
-                    username, qassob_auto_read=q_on, norin_auto_read=n_on
+                    username, qassob_auto_read=q_on, norin_auto_read=n_on, ombor_auto_read=o_on
                 ),
             )
         except Exception:
@@ -494,14 +526,16 @@ async def cmd_start_group_bind(message: Message, command: CommandObject) -> None
 
 @router.my_chat_member(F.chat.type.in_({"group", "supergroup"}))
 async def on_bot_added_to_group(event: ChatMemberUpdated) -> None:
-    """Auto-detect when bot is added to or promoted in a group and offer 1-tap role binding in DM."""
+    """Auto-detect when bot is added to or promoted in a group and send a PRIVATE-ONLY 1-tap role picker to admin(s)."""
     new_status = event.new_chat_member.status
     old_status = event.old_chat_member.status
-    if new_status not in ("member", "administrator") or new_status == old_status:
+    if new_status not in ("member", "administrator"):
         return
 
     user_id = event.from_user.id if event.from_user else None
-    if not is_admin_role(user_id) or not user_id:
+    is_real_admin = bool(user_id and user_id != ANONYMOUS_ADMIN_BOT_ID and is_admin_role(user_id))
+    recipients = [user_id] if is_real_admin else list(get_settings().admin_id_list)
+    if not recipients:
         return
 
     await asyncio.sleep(1.5)
@@ -513,41 +547,65 @@ async def on_bot_added_to_group(event: ChatMemberUpdated) -> None:
     async with async_session_maker() as db:
         groups = await get_all_group_configs(db)
         existing_role = next((r for r, cfg in groups.items() if cfg.chat_id == event.chat.id), None)
-        if existing_role and new_status == "administrator":
-            await set_group_config(db, role=existing_role, chat_id=event.chat.id, title=title)
-            try:
-                await event.bot.send_message(
-                    chat_id=user_id,
-                    text=(
-                        f"✅ <b>{html.escape(title)}</b> (<code>{event.chat.id}</code>) "
-                        f"<b>{ROLE_TITLES[existing_role]}</b> da botga admin huquqi berildi!"
-                    ),
-                    parse_mode="HTML",
-                )
-            except Exception:
-                pass
+        if existing_role:
+            if new_status == "administrator" and old_status != "administrator":
+                await set_group_config(db, role=existing_role, chat_id=event.chat.id, title=title)
+                for rid in recipients:
+                    with suppress(Exception):
+                        await event.bot.send_message(
+                            chat_id=rid,
+                            text=(
+                                f"✅ <b>{html.escape(title)}</b> (<code>{event.chat.id}</code>) "
+                                f"<b>{ROLE_TITLES[existing_role]}</b> da botga admin huquqi berildi!"
+                            ),
+                            parse_mode="HTML",
+                        )
             return
 
+    _recently_bound_chats[event.chat.id] = time.monotonic()
     admin_note = (
         "✅ Bot guruhga <b>admin</b> sifatida qo'shildi."
         if new_status == "administrator"
-        else "ℹ️ Bot guruhga qo'shildi (xabarlarni o'zgartirish uchun admin huquqi tavsiya etiladi)."
+        else "ℹ️ Bot guruhga qo'shildi (rasmlarni o'qish uchun guruhda <b>Admin</b> huquqi berish tavsiya etiladi)."
     )
+    prompt_text = (
+        f"🆕 <b>Yangi guruh aniqlandi!</b>\n"
+        f"📌 Nomi: <b>{html.escape(title)}</b>\n"
+        f"🆔 Chat ID: <code>{event.chat.id}</code>\n"
+        f"{admin_note}\n\n"
+        "Ushbu guruhni qaysi pozitsiya (vazifa) uchun saqlaymiz?"
+    )
+    for rid in recipients:
+        try:
+            await event.bot.send_message(
+                chat_id=rid,
+                text=prompt_text,
+                parse_mode="HTML",
+                reply_markup=quick_bind_group_kb(event.chat.id, include_cancel=True),
+            )
+        except Exception as exc:
+            logger.warning("Failed sending group quick-bind DM to admin %s: %s", rid, exc)
+
+
+@router.callback_query(F.data.startswith("grp:qbind_leave:"))
+async def cb_group_quick_bind_leave(cb: CallbackQuery) -> None:
+    """Decline binding a newly detected group and have the bot leave it."""
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    chat_id = int(cb.data.split(":")[-1])
+    left = False
     try:
-        await event.bot.send_message(
-            chat_id=user_id,
-            text=(
-                f"🆕 <b>Yangi guruh aniqlandi!</b>\n"
-                f"📌 Nomi: <b>{html.escape(title)}</b>\n"
-                f"🆔 Chat ID: <code>{event.chat.id}</code>\n"
-                f"{admin_note}\n\n"
-                "Ushbu guruhni qaysi vazifa uchun saqlaymiz?"
-            ),
-            parse_mode="HTML",
-            reply_markup=quick_bind_group_kb(event.chat.id),
-        )
-    except Exception:
-        pass
+        await cb.bot.leave_chat(chat_id)
+        left = True
+    except Exception as exc:
+        logger.warning("qbind_leave(%s) failed: %s", chat_id, exc)
+    await _safe_edit(
+        cb.message,
+        f"🚪 Guruh (<code>{chat_id}</code>) ulanmadi va bot guruhdan chiqib ketdi."
+        if left
+        else f"❌ Guruh (<code>{chat_id}</code>) ulanmadi.",
+    )
+    await cb.answer("🚪 Guruhdan chiqarildi!" if left else "Bekor qilindi")
 
 
 @router.callback_query(F.data.startswith("grp:qbind:"))

@@ -1108,48 +1108,58 @@ def groups_config_kb(
     )
 
 
-def quick_bind_group_kb(chat_id: int) -> InlineKeyboardMarkup:
+def quick_bind_group_kb(
+    chat_id: int, include_cancel: bool = False
+) -> InlineKeyboardMarkup:
     """One-tap role assignment when bot is added to a group manually."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text="📸 Nakladnoy guruhi",
+                callback_data=f"grp:qbind:nakladnoy:{chat_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="👑 Prixod (ITOG) guruhi",
+                callback_data=f"grp:qbind:prixod:{chat_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="💰 Kassa / Rahbariyat guruhi",
+                callback_data=f"grp:qbind:kassa:{chat_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🥩 Qassoblar guruhi",
+                callback_data=f"grp:qbind:qassob:{chat_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🍜 Norin guruhi",
+                callback_data=f"grp:qbind:norin:{chat_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="📦 Ombor Rulet guruhi",
+                callback_data=f"grp:qbind:ombor:{chat_id}",
+            )
+        ],
+    ]
+    if include_cancel:
+        rows.append(
             [
                 InlineKeyboardButton(
-                    text="📸 Nakladnoy guruhi",
-                    callback_data=f"grp:qbind:nakladnoy:{chat_id}",
+                    text="🚪 Kerak emas (Bot guruhdan chiqsin)",
+                    callback_data=f"grp:qbind_leave:{chat_id}",
                 )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="👑 Prixod (ITOG) guruhi",
-                    callback_data=f"grp:qbind:prixod:{chat_id}",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="💰 Kassa / Rahbariyat guruhi",
-                    callback_data=f"grp:qbind:kassa:{chat_id}",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🥩 Qassoblar guruhi",
-                    callback_data=f"grp:qbind:qassob:{chat_id}",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🍜 Norin guruhi",
-                    callback_data=f"grp:qbind:norin:{chat_id}",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="📦 Ombor Rulet guruhi",
-                    callback_data=f"grp:qbind:ombor:{chat_id}",
-                )
-            ],
-        ]
-    )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def group_unbind_list_kb(bound_groups: list[tuple[str, str, str]]) -> InlineKeyboardMarkup:

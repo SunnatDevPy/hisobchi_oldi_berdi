@@ -5832,6 +5832,35 @@ def test_group_unbind_and_leave_chat_flow(tmp_path, monkeypatch):
             async with maker() as db:
                 assert await get_group_config(db, "ombor") is None
                 assert await get_group_config(db, "kassa") is not None
+
+            # 4. Manual bot add (even by anonymous admin) sends private DM picker to main admin(s), nothing in group
+            dm_sent = []
+
+            class FakeDmBot:
+                async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
+                    dm_sent.append((chat_id, text, reply_markup))
+
+            async def _noop_sleep(*_a, **_kw):
+                return None
+
+            monkeypatch.setattr(sg.asyncio, "sleep", _noop_sleep)
+            monkeypatch.setattr(sg, "get_settings", lambda: SimpleNamespace(admin_id_list=[999001]))
+            sg._recently_bound_chats.clear()
+            anon_evt = SimpleNamespace(
+                chat=SimpleNamespace(id=-100444555, type="supergroup", title="Yangi Ombor Guruh"),
+                from_user=SimpleNamespace(id=sg.ANONYMOUS_ADMIN_BOT_ID),
+                old_chat_member=SimpleNamespace(status="left"),
+                new_chat_member=SimpleNamespace(status="administrator"),
+                bot=FakeDmBot(),
+            )
+            await sg.on_bot_added_to_group(anon_evt)
+            assert len(dm_sent) == 1
+            assert dm_sent[0][0] == 999001
+            assert "-100444555" in dm_sent[0][1]
+            kb_cbs = [row[0].callback_data for row in dm_sent[0][2].inline_keyboard]
+            assert "grp:qbind:ombor:-100444555" in kb_cbs
+            assert "grp:qbind:qassob:-100444555" in kb_cbs
+            assert "grp:qbind_leave:-100444555" in kb_cbs
         finally:
             await eng.dispose()
 
