@@ -801,13 +801,37 @@ def _barcode_cell_value(code: str):
     return clean
 
 
+# Exact YesPOS Scale Barcodes (ШК from scale.txt) for raw meat SKUs; others fall back to their SKU.
+QASSOB_SKU_BARCODES: Dict[str, str] = {
+    "10182": "0054",
+    "10521": "0056",
+    "11509": "0057",
+    "10533": "0058",
+    "10520": "0059",
+    "10523": "0060",
+    "10522": "0061",
+    "10562": "0062",
+    "10168": "0063",
+    "10998": "0064",
+    "10183": "0065",
+    "10285": "0066",
+    "10271": "0086",
+    "10170": "0087",
+    "10560": "0088",
+    "10169": "0089",
+    "13132": "0100",
+    "12825": "0115",
+    "12761": "10185",
+}
+
+
 def build_qassob_prixod_excel(
     result: QassobPrixodResult,
     order_number: Optional[str] = None,
     recipient: str = "IFTIQOR 80",
     supplier: str = "QASSOB",
 ) -> bytes:
-    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | SKU | O'lchovBirlik | Barcode(empty) | Narxi | KelishNarxi | Soni | Category)."""
+    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | SKU | O'lchovBirlik | Barcode | Narxi | KelishNarxi | Soni | Category)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -851,8 +875,10 @@ def build_qassob_prixod_excel(
 
         ws.cell(row_idx, 3, unit_val).font = font_cell
 
-        # Column D (Barcode) intentionally left blank as required
-        ws.cell(row_idx, 4, None).font = font_cell
+        bc_str = QASSOB_SKU_BARCODES.get(it.sku.strip(), it.sku.strip())
+        c_bc = ws.cell(row_idx, 4, bc_str)
+        c_bc.font = font_cell
+        c_bc.number_format = "@"
 
         c_price = ws.cell(row_idx, 5, _num_or_int(it.sale_price))
         c_price.font = font_cell

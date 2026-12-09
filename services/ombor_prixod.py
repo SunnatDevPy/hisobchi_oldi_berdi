@@ -839,8 +839,77 @@ def format_ombor_written_report(
 # ---------------------------------------------------------------------------
 
 
+# Exact YesPOS Barcode (ШК from Inventory Excel "Артикул*ШК" & scale.txt) for every Ombor SKU.
+# SKUs without a separate scale barcode default to their own SKU string (e.g. "10048", "9").
+OMBOR_SKU_BARCODES: Dict[str, str] = {
+    "10004": "0001",
+    "10005": "0002",
+    "10006": "0003",
+    "10007": "0004",
+    "10008": "0005",
+    "12487": "0006",
+    "10010": "0007",
+    "10011": "0008",
+    "9": "9",
+    "10013": "0010",
+    "10014": "0011",
+    "10015": "0012",
+    "10016": "0013",
+    "10017": "0014",
+    "10018": "0015",
+    "10019": "0016",
+    "10020": "0017",
+    "10021": "0018",
+    "10022": "0019",
+    "10023": "0020",
+    "10024": "0021",
+    "10025": "0022",
+    "10026": "0023",
+    "10435": "0024",
+    "10028": "0025",
+    "10029": "0026",
+    "10030": "0027",
+    "10031": "0028",
+    "10032": "0029",
+    "10863": "0030",
+    "10034": "0031",
+    "10035": "0032",
+    "10036": "0033",
+    "10038": "0034",
+    "10039": "0035",
+    "10040": "0036",
+    "10041": "0037",
+    "10042": "0038",
+    "10043": "0039",
+    "10044": "0040",
+    "10045": "0041",
+    "10046": "0042",
+    "10047": "0043",
+    "11929": "0044",
+    "10446": "0045",
+    "10164": "0046",
+    "10636": "0047",
+    "10637": "0048",
+    "10638": "0049",
+    "10584": "0050",
+    "10725": "0051",
+    "10796": "0052",
+    "11159": "0053",
+    "11693": "0055",
+    "12667": "0069",
+    "10710": "0074",
+    "11456": "0075",
+    "12646": "0111",
+    "10799": "0112",
+    "12580": "0113",
+    "12643": "0114",
+    "13229": "0116",
+    "10577": "1124",
+}
+
+
 def build_ombor_prixod_excel(result: OmborPrixodResult) -> bytes:
-    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | SKU | O'lchovBirlik | Barcode(empty) | Narxi | KelishNarxi | Soni | Category)."""
+    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | SKU | O'lchovBirlik | Barcode | Narxi | KelishNarxi | Soni | Category)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -883,8 +952,10 @@ def build_ombor_prixod_excel(result: OmborPrixodResult) -> bytes:
 
         ws.cell(row_idx, 3, "Dona" if it.unit == "Dona" else "Kg").font = font_cell
 
-        # Column D (Barcode) intentionally left blank as required
-        ws.cell(row_idx, 4, None).font = font_cell
+        bc_str = OMBOR_SKU_BARCODES.get(it.sku.strip(), it.sku.strip())
+        c_bc = ws.cell(row_idx, 4, bc_str)
+        c_bc.font = font_cell
+        c_bc.number_format = "@"
 
         c_price = ws.cell(row_idx, 5, _num_or_int(it.sale_price))
         c_price.font = font_cell

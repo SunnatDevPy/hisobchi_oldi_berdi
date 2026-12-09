@@ -5317,7 +5317,7 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
     assert ws.max_column == 8
     assert ws.max_row == 22  # 1 header + 21 consolidated SKUs
     assert ws["C2"].value == "Kg"
-    assert ws["D2"].value is None  # Barcode intentionally left blank
+    assert ws["D2"].value in ("0064", "0062", "0058", "0088", "0059", "0056", "0061", "0060", "0063", "0089", "0087", "0054", "0065", "0086", "0066", "10535", "10536", "10184", "10664", "10671", "10532")
     assert ws["H2"].value in ("Xom mol go'sht", "Xom qo'y go'sht")
     sheet_qty_sum = round(sum(float(ws.cell(r, 7).value) for r in range(2, 23)), 3)
     sheet_cost_sum = round(sum(float(ws.cell(r, 6).value) * float(ws.cell(r, 7).value) for r in range(2, 23)), 2)
@@ -5454,7 +5454,7 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
     assert ws_n["A2"].value == "Norin ot go'shti"
     assert ws_n["B2"].value == 10783
     assert ws_n["C2"].value == "Kg"
-    assert ws_n["D2"].value is None
+    assert ws_n["D2"].value == "0077"
     assert ws_n["E2"].value == 125000
     assert ws_n["F2"].value == 110000
     assert ws_n["G2"].value == 21.86
@@ -5697,11 +5697,13 @@ def test_ombor_prixod_exact_nak953_mapping_excel_and_group_toggle(tmp_path, monk
     assert ws.max_column == 8 and ws.max_row == 30  # 1 header + 29 items
     holodes_row = [r for r in range(2, 31) if ws.cell(r, 2).value == 10048][0]
     assert ws.cell(holodes_row, 3).value == "Dona"
-    assert ws.cell(holodes_row, 4).value is None  # Barcode intentionally blank
+    assert ws.cell(holodes_row, 4).value == "10048"
     assert ws.cell(holodes_row, 5).value == 20000
     assert ws.cell(holodes_row, 6).value == 15000
     assert ws.cell(holodes_row, 7).value == 72
     assert ws.cell(holodes_row, 8).value == "Tushonka maxsulotlar"
+    tovuq_qazi_row = [r for r in range(2, 31) if ws.cell(r, 2).value == 10029][0]
+    assert ws.cell(tovuq_qazi_row, 4).value == "0026"
 
     async def scenario():
         db_file = tmp_path / "ombor_test.db"

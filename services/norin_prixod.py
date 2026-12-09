@@ -586,8 +586,10 @@ def build_norin_prixod_excel(
 
         ws.cell(row_idx, 3, "Kg").font = font_cell
 
-        # Column D (Barcode) intentionally left blank as required
-        ws.cell(row_idx, 4, None).font = font_cell
+        bc_str = str(r.plu).zfill(4) if str(r.plu).isdigit() else r.sku.strip()
+        c_bc = ws.cell(row_idx, 4, bc_str)
+        c_bc.font = font_cell
+        c_bc.number_format = "@"
 
         c_price = ws.cell(row_idx, 5, _num_or_int(r.sale_price))
         c_price.font = font_cell
