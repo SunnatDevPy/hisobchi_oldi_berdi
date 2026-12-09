@@ -1740,6 +1740,7 @@ class HisobchiApiClient {
     bool? autoConfirm,
     bool? autoReportEnabled,
     String? autoReportTime,
+    bool? qassobGroupAutoRead,
   }) async {
     final res = await _http
         .post(
@@ -1751,11 +1752,35 @@ class HisobchiApiClient {
             if (autoReportEnabled != null)
               'auto_report_enabled': autoReportEnabled,
             if (autoReportTime != null) 'auto_report_time': autoReportTime,
+            if (qassobGroupAutoRead != null)
+              'qassob_group_auto_read': qassobGroupAutoRead,
           }),
         )
         .timeout(const Duration(seconds: 12));
     final data = _decodeJson(res);
     return (data['message'] ?? '✅ Saqlandi').toString();
+  }
+
+  Future<Map<String, dynamic>> analyzeQassobPhoto({
+    required Uint8List bytes,
+    String filename = 'qassob.jpg',
+    bool sendToTelegram = true,
+  }) async {
+    final req = http.MultipartRequest(
+      'POST',
+      _uri('/qassob/ocr?send_to_telegram=$sendToTelegram'),
+    );
+    if (accessToken != null) {
+      req.headers['Authorization'] = 'Bearer $accessToken';
+    }
+    req.files.add(
+      http.MultipartFile.fromBytes('photo', bytes, filename: filename),
+    );
+    final streamed = await _http
+        .send(req)
+        .timeout(const Duration(seconds: 45));
+    final res = await http.Response.fromStream(streamed);
+    return _decodeJson(res);
   }
 
   Future<String> saveUserRole({

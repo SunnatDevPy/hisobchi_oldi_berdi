@@ -317,12 +317,13 @@ async def _post_gemini_request(
     api_key: str,
     parts: list[dict[str, Any]],
     response_schema: Optional[Dict[str, Any]] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> httpx.Response:
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model_name}:generateContent"
     )
-    max_tokens = 2048 if response_schema == OCR_SCHEMA else 256
+    max_tokens = max_output_tokens or (2048 if response_schema == OCR_SCHEMA else 256)
     gen_cfg: Dict[str, Any] = {
         "temperature": 0.1,
         "maxOutputTokens": max_tokens,
@@ -351,6 +352,7 @@ async def _post_gemini_request(
 async def _call_gemini(
     parts: list[dict[str, Any]],
     response_schema: Optional[Dict[str, Any]] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], str]:
     """Send multimodal content to Gemini with single-retry on 429 and 404-only fallback."""
     settings = get_settings()
@@ -370,7 +372,12 @@ async def _call_gemini(
     for model_name in models:
         used_model = model_name
         resp = await _post_gemini_request(
-            client, model_name, settings.GEMINI_API_KEY, parts, response_schema=response_schema
+            client,
+            model_name,
+            settings.GEMINI_API_KEY,
+            parts,
+            response_schema=response_schema,
+            max_output_tokens=max_output_tokens,
         )
         if resp.status_code == 404:
             last_exc = httpx.HTTPStatusError(
@@ -380,7 +387,12 @@ async def _call_gemini(
         if resp.status_code == 429:
             await asyncio.sleep(2.0)
             resp = await _post_gemini_request(
-                client, model_name, settings.GEMINI_API_KEY, parts, response_schema=response_schema
+                client,
+                model_name,
+                settings.GEMINI_API_KEY,
+                parts,
+                response_schema=response_schema,
+                max_output_tokens=max_output_tokens,
             )
             if resp.status_code == 429:
                 raise GeminiRateLimitError("Gemini rate limit (429)")

@@ -3087,6 +3087,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
     );
   }
 
+  Future<void> _openQassobPrixodSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => QassobPrixodSheet(
+        api: widget.api,
+        showSnack: _showSnack,
+      ),
+    );
+  }
+
   Future<void> _openYesposProductsSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -4575,6 +4587,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
       onOpenHistorySessions: _openHistorySessionsSheet,
       onOpenLiveSverka: _openLiveSverkaSheet,
       onOpenPrixod: _openPrixodSheet,
+      onOpenQassobPrixod: widget.api.canWrite ? _openQassobPrixodSheet : null,
       onOpenYesposProducts: _openYesposProductsSheet,
     );
   }
@@ -4589,6 +4602,7 @@ class _SmenaAndReportsView extends StatefulWidget {
   final VoidCallback onOpenHistorySessions;
   final VoidCallback onOpenLiveSverka;
   final VoidCallback onOpenPrixod;
+  final VoidCallback? onOpenQassobPrixod;
   final VoidCallback? onOpenYesposProducts;
 
   const _SmenaAndReportsView({
@@ -4600,6 +4614,7 @@ class _SmenaAndReportsView extends StatefulWidget {
     required this.onOpenHistorySessions,
     required this.onOpenLiveSverka,
     required this.onOpenPrixod,
+    this.onOpenQassobPrixod,
     this.onOpenYesposProducts,
   });
 
@@ -5451,6 +5466,14 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
                   icon: const Icon(Icons.workspace_premium_rounded),
                   label: const Text('Prixod (ITOG)'),
                 ),
+                if (widget.onOpenQassobPrixod != null) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: widget.onOpenQassobPrixod,
+                    icon: const Icon(Icons.table_chart_rounded),
+                    label: const Text('Qassob Prixod (Rasm → Excel)'),
+                  ),
+                ],
                 if (widget.onOpenYesposProducts != null) ...[
                   const SizedBox(height: 12),
                   OutlinedButton.icon(
@@ -14148,6 +14171,7 @@ class _TelegramGroupsAndBotSettingsSheetState
     final autoConfirm = prefs['auto_confirm'] != false;
     final arEnabled = prefs['auto_report_enabled'] == true;
     final arTime = (prefs['auto_report_time'] ?? '23:00').toString();
+    final qassobAuto = prefs['qassob_group_auto_read'] != false;
     final calls = (aiStats['calls'] as num?)?.toInt() ?? 0;
     final monthTokens = (aiStats['month_tokens'] as num?)?.toInt() ?? 0;
 
@@ -14211,6 +14235,23 @@ class _TelegramGroupsAndBotSettingsSheetState
                   ? null
                   : (v) => _runAction(
                         () => widget.api.updateBotPrefs(autoReportEnabled: v),
+                      ),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                "🥩 Qassoblar guruhidan rasmni avto-o'qish",
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                "Qassob guruhiga tashlangan jadvaldan Artikul + Excel tayyorlaydi",
+                style: TextStyle(fontSize: 12),
+              ),
+              value: qassobAuto,
+              onChanged: _busy
+                  ? null
+                  : (v) => _runAction(
+                        () => widget.api.updateBotPrefs(qassobGroupAutoRead: v),
                       ),
             ),
             if (arEnabled) ...[
@@ -16662,6 +16703,276 @@ class AmallarAllModeStatsCard extends StatelessWidget {
             );
           }),
         ],
+      ),
+    );
+  }
+}
+
+
+class QassobPrixodSheet extends StatefulWidget {
+  final HisobchiApiClient api;
+  final void Function(String, {bool isError}) showSnack;
+
+  const QassobPrixodSheet({
+    super.key,
+    required this.api,
+    required this.showSnack,
+  });
+
+  @override
+  State<QassobPrixodSheet> createState() => _QassobPrixodSheetState();
+}
+
+class _QassobPrixodSheetState extends State<QassobPrixodSheet> {
+  final ImagePicker _picker = ImagePicker();
+  bool _busy = false;
+  bool _sendToTelegram = true;
+  Map<String, dynamic>? _result;
+
+  Future<void> _pickAndAnalyze(ImageSource source) async {
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 2000,
+        maxHeight: 2000,
+        imageQuality: 92,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() => _busy = true);
+      final data = await widget.api.analyzeQassobPhoto(
+        bytes: bytes,
+        filename: picked.name.isNotEmpty ? picked.name : 'qassob.jpg',
+        sendToTelegram: _sendToTelegram,
+      );
+      if (!mounted) return;
+      setState(() => _result = data);
+      final sentTg = data['sent_to_telegram'] == true;
+      widget.showSnack(
+        sentTg
+            ? "✅ Jadval o'qildi va Excel Telegram botga yuborildi!"
+            : "✅ Jadval o'qildi!",
+      );
+    } catch (e) {
+      if (mounted) {
+        widget.showSnack(e.toString(), isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = ((_result?['items'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final writtenText = (_result?['written_text'] ?? '').toString();
+    final warnings = ((_result?['warnings'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final totalKg = (_result?['total_kg'] as num?)?.toDouble() ?? 0.0;
+    final totalCost = (_result?['total_cost_sum'] as num?)?.toDouble() ?? 0.0;
+    final totalSale = (_result?['total_sale_sum'] as num?)?.toDouble() ?? 0.0;
+
+    return SafeArea(
+      top: false,
+      maintainBottomViewPadding: true,
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 18,
+          right: 18,
+          top: 14,
+          bottom: sheetBottomPadding(context),
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: sheetMaxHeight(context, fraction: 0.90),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.table_chart_rounded,
+                        color: AppTokens.brand),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '🥩 Qassob Prixod (Rasm → Excel)',
+                        style: TextStyle(
+                            fontSize: 17.5, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                Text(
+                  "Mol va Qo'y kirim jadvali rasmini yuklang — AI Xom mol/qo'y go'sht artikullari bilan yozma ro'yxat va Excel (.xlsx) tayyorlab beradi.",
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: textSecondaryOf(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text(
+                    "Tayyor Excel (.xlsx) ni Telegram'imga yuborish",
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  value: _sendToTelegram,
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() => _sendToTelegram = v),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _pickAndAnalyze(ImageSource.gallery),
+                        icon: _busy
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.photo_library_rounded),
+                        label: Text(_busy ? "O'qilmoqda..." : 'Galereya'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _pickAndAnalyze(ImageSource.camera),
+                        icon: const Icon(Icons.camera_alt_rounded),
+                        label: const Text('Kamera'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_result != null) ...[
+                  const SizedBox(height: 14),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  "Sana: ${_result!['report_date']} • ${items.length} ta pozitsiya",
+                                  style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w900),
+                                ),
+                              ),
+                              TextButton.icon(
+                                onPressed: () {
+                                  Clipboard.setData(
+                                      ClipboardData(text: writtenText));
+                                  widget.showSnack(
+                                      '📋 Yozma ro\'yxat nusxalandi!');
+                                },
+                                icon: const Icon(Icons.copy_rounded, size: 16),
+                                label: const Text('Nusxa'),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            "Jami: ${totalKg.toStringAsFixed(totalKg == totalKg.roundToDouble() ? 0 : 1)} kg  •  Tannarx: ${formatUzs(totalCost, withCurrency: true)}  •  Sotuv: ${formatUzs(totalSale)}",
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppTokens.brand,
+                              fontFeatures: AppTokens.tabularNums,
+                            ),
+                          ),
+                          if (warnings.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            for (final w in warnings)
+                              Text(
+                                '⚠️ $w',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTokens.debtAmber,
+                                ),
+                              ),
+                          ],
+                          const Divider(height: 18),
+                          for (final it in items)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 3),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: AppTokens.brand
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      (it['sku'] ?? '').toString(),
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w900,
+                                        fontFeatures: AppTokens.tabularNums,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      "${it['name']} (${it['qty_kg']} kg)",
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 12.2,
+                                          fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    formatUzs(
+                                        (it['cost_sum'] as num?)?.toDouble() ??
+                                            0),
+                                    style: const TextStyle(
+                                      fontSize: 12.2,
+                                      fontWeight: FontWeight.w800,
+                                      fontFeatures: AppTokens.tabularNums,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

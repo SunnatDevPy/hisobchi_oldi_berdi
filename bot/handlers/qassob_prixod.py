@@ -1,0 +1,265 @@
+"""Handlers for Butcher (QASSOB) photo OCR -> YesPOS Artikul written report + Excel (.xlsx).
+
+Supports TWO modes:
+1. Direct private-chat mode (``🥩 Qassob Prixod`` button or ``/qassob`` command): drop any
+   butcher table photo directly into the bot and receive formatted text + ``.xlsx`` file.
+2. Bound Qassoblar Telegram group auto-read mode (with 1-tap ON/OFF toggle): whenever
+   enabled and a butcher posts a Mol/Qo'y spreadsheet photo in the bound ``qassob`` group,
+   the bot automatically replies with the artikul-mapped written list and ``.xlsx`` workbook
+   without modifying daily cash sessions or debts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+import html
+import io
+import logging
+from typing import Optional
+
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.types import BufferedInputFile, CallbackQuery, Message
+
+from bot.auth import can_write_role, deny_if_unauthorized, is_admin_role
+from bot.handlers.settings_groups import get_bot_username
+from bot.keyboards import cancel_reply_keyboard, main_menu_keyboard, qassob_home_kb
+from bot.states import QassobStates
+from database.crud import get_app_setting, get_group_config, set_app_setting
+from database.session import async_session_maker
+from services.gemini_ai import GeminiRateLimitError, format_uzs
+from services.qassob_prixod import (
+    QassobPrixodResult,
+    build_qassob_prixod_excel,
+    extract_qassob_prixod_from_image,
+    format_qassob_written_report,
+)
+
+router = Router(name="qassob_prixod")
+logger = logging.getLogger("hisobot_bot.qassob_handler")
+
+_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+
+
+async def _load_qassob_group_state() -> tuple[Optional[str], bool, bool]:
+    """Return ``(group_title_or_none, is_bound, auto_read_on)``."""
+    async with async_session_maker() as db:
+        cfg = await get_group_config(db, "qassob")
+        auto_val = await get_app_setting(db, "qassob_group_auto_read", "on")
+    bound = bool(cfg and cfg.chat_id)
+    title = (cfg.title or str(cfg.chat_id)) if bound else None
+    auto_on = (auto_val or "on").strip().lower() != "off"
+    return title, bound, auto_on
+
+
+def _render_qassob_prompt_text(group_title: Optional[str], bound: bool, auto_on: bool) -> str:
+    grp_line = (
+        f"🔗 Qassoblar guruhi: <b>{html.escape(group_title or '')}</b> "
+        f"({'🟢 Avto-o‘qish YOQILGAN' if auto_on else '🔴 Avto-o‘qish O‘CHIQ'})"
+        if bound
+        else "🔗 Qassoblar guruhi: <i>Hali ulanmagan</i>"
+    )
+    return (
+        "🥩 <b>Qassob Prixod (Rasm → Artikul + Excel)</b>\n\n"
+        "📸 Qassoblarning <b>Mol / Qo'y</b> kirim jadvali rasmini shu yerga tashlang!\n"
+        "AI jadvalni o'qib, faqat <b>Xom mol go'sht</b> va <b>Xom qo'y go'sht</b> "
+        "kategoriyalaridagi 5 xonali YesPOS artikullari bilan:\n"
+        "1️⃣ Chiroyli yozma ro'yxat (artikul, kg, tannarx, sotuv narxi)\n"
+        "2️⃣ Tayyor <b>«Заказ на покупку» (.xlsx)</b> Excel faylini chiqarib beradi.\n"
+        "<i>(Kassa va hisob-kitob balansiga ta'sir qilmaydi)</i>\n\n"
+        f"{grp_line}"
+    )
+
+
+async def start_qassob_flow(
+    message: Message, state: FSMContext, actor_id: Optional[int] = None
+) -> None:
+    """Enter waiting state for a butcher spreadsheet photo in private chat."""
+    uid = actor_id if actor_id is not None else (message.from_user.id if message.from_user else None)
+    if not can_write_role(uid):
+        await message.answer("🔒 Bu bo'lim faqat admin va kassir uchun.")
+        return
+    await state.set_state(QassobStates.waiting_qassob_photo)
+    grp_title, bound, auto_on = await _load_qassob_group_state()
+    username = await get_bot_username(message.bot)
+    await message.answer(
+        _render_qassob_prompt_text(grp_title, bound, auto_on),
+        parse_mode="HTML",
+        reply_markup=qassob_home_kb(
+            is_admin=is_admin_role(uid),
+            group_bound=bound,
+            auto_read_on=auto_on,
+            bot_username=username,
+        ),
+    )
+    await message.answer(
+        "👇 Rasmni yuboring (yoki bekor qilish uchun pastdagi tugmani bosing):",
+        reply_markup=cancel_reply_keyboard(),
+    )
+
+
+@router.message(Command("qassob"), F.chat.type == "private")
+async def cmd_qassob(message: Message, state: FSMContext) -> None:
+    await start_qassob_flow(message, state)
+
+
+@router.callback_query(F.data == "qassob:toggle_auto")
+async def cb_qassob_toggle_auto(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        cur = await get_app_setting(db, "qassob_group_auto_read", "on")
+        cur_on = (cur or "on").strip().lower() != "off"
+        await set_app_setting(db, "qassob_group_auto_read", "off" if cur_on else "on")
+    grp_title, bound, auto_on = await _load_qassob_group_state()
+    username = await get_bot_username(cb.bot)
+    with suppress(Exception):
+        await cb.message.edit_text(
+            _render_qassob_prompt_text(grp_title, bound, auto_on),
+            parse_mode="HTML",
+            reply_markup=qassob_home_kb(
+                is_admin=True,
+                group_bound=bound,
+                auto_read_on=auto_on,
+                bot_username=username,
+            ),
+        )
+    await cb.answer(
+        "🟢 Guruhdan avto-o'qish YOQILDI!"
+        if auto_on
+        else "🔴 Guruhdan avto-o'qish O'CHIRILDI!"
+    )
+
+
+async def _download_message_image_bytes(message: Message) -> Optional[bytes]:
+    """Download photo or uncompressed image document bytes from a Telegram message."""
+    buf = io.BytesIO()
+    if message.photo:
+        best = message.photo[-1]
+        await message.bot.download(best, destination=buf)
+        return buf.getvalue()
+    if message.document:
+        doc = message.document
+        mime = (doc.mime_type or "").lower()
+        fname = (doc.file_name or "").lower()
+        if mime.startswith("image/") or fname.endswith(_IMAGE_EXTS):
+            await message.bot.download(doc, destination=buf)
+            return buf.getvalue()
+    return None
+
+
+async def _deliver_qassob_outputs(
+    target_msg: Message,
+    result: QassobPrixodResult,
+    reply_in_thread: bool = False,
+    restore_main_menu: bool = False,
+) -> None:
+    """Send both the formatted HTML written report and the .xlsx document."""
+    written_html = format_qassob_written_report(result, html_mode=True)
+    xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+    fname = f"Qassob_Prixod_{result.report_date}.xlsx"
+    doc = BufferedInputFile(xlsx_bytes, filename=fname)
+    caption = (
+        f"📥 <b>{fname}</b>\n"
+        f"🥩 {len(result.items)} pozitsiya • <b>{result.total_kg:g} kg</b> • "
+        f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
+    )
+
+    if reply_in_thread:
+        await target_msg.reply(written_html, parse_mode="HTML")
+        await target_msg.reply_document(doc, caption=caption, parse_mode="HTML")
+    else:
+        await target_msg.answer(
+            written_html,
+            parse_mode="HTML",
+            reply_markup=main_menu_keyboard() if restore_main_menu else None,
+        )
+        await target_msg.answer_document(doc, caption=caption, parse_mode="HTML")
+
+
+@router.message(
+    QassobStates.waiting_qassob_photo,
+    F.chat.type == "private",
+    F.photo | F.document,
+)
+async def handle_private_qassob_photo(message: Message, state: FSMContext) -> None:
+    """Process butcher spreadsheet image sent inside private 🥩 Qassob Prixod mode."""
+    if await deny_if_unauthorized(message, ("admin", "kassir")):
+        return
+
+    img_bytes = await _download_message_image_bytes(message)
+    if not img_bytes:
+        await message.answer("⚠️ Iltimos, qassob jadvalining <b>rasmini</b> yuboring.", parse_mode="HTML")
+        return
+
+    wait_msg = await message.answer("⏳ <b>Qassob jadvali AI orqali o'qilmoqda...</b>", parse_mode="HTML")
+    try:
+        is_table, result = await extract_qassob_prixod_from_image(img_bytes)
+    except GeminiRateLimitError:
+        with suppress(Exception):
+            await wait_msg.delete()
+        await message.answer("⚠️ AI band (rate limit). 5 soniyadan so'ng qayta urinib ko'ring.")
+        return
+    except Exception as exc:
+        logger.exception("Private Qassob OCR failed: %s", exc)
+        with suppress(Exception):
+            await wait_msg.delete()
+        await message.answer(f"⚠️ Rasmni o'qishda xatolik yuz berdi: {html.escape(str(exc))}", parse_mode="HTML")
+        return
+
+    with suppress(Exception):
+        await wait_msg.delete()
+
+    if not is_table or result is None:
+        await message.answer(
+            "⚠️ Rasmda <b>Mol / Qo'y go'sht kirim jadvali</b> aniqlanmadi (yoki barcha qatorlar 0 kg).\n"
+            "Iltimos, jadval aniq ko'ringan rasmni qayta yuboring yoki ❌ Bekor qilish tugmasini bosing.",
+            parse_mode="HTML",
+        )
+        return
+
+    await state.clear()
+    await _deliver_qassob_outputs(
+        message, result, reply_in_thread=False, restore_main_menu=True
+    )
+
+
+@router.message(
+    F.chat.type.in_({"group", "supergroup"}),
+    F.photo | F.document,
+)
+async def handle_qassob_group_photo(message: Message) -> None:
+    """Auto-read butcher spreadsheet photos posted inside the bound Qassoblar group when enabled."""
+    if message.document:
+        mime = (message.document.mime_type or "").lower()
+        fname = (message.document.file_name or "").lower()
+        if not (mime.startswith("image/") or fname.endswith(_IMAGE_EXTS)):
+            return
+
+    async with async_session_maker() as db:
+        cfg = await get_group_config(db, "qassob")
+        if cfg is None or int(cfg.chat_id) != int(message.chat.id):
+            return
+        auto_val = await get_app_setting(db, "qassob_group_auto_read", "on")
+        if (auto_val or "on").strip().lower() == "off":
+            return
+
+    img_bytes = await _download_message_image_bytes(message)
+    if not img_bytes:
+        return
+
+    try:
+        is_table, result = await extract_qassob_prixod_from_image(img_bytes)
+    except Exception as exc:
+        logger.warning("Group Qassob OCR skipped on error in chat %s: %s", message.chat.id, exc)
+        return
+
+    # Silently ignore non-table photos in the group so normal chat images never trigger bot replies
+    if not is_table or result is None:
+        return
+
+    await _deliver_qassob_outputs(
+        message, result, reply_in_thread=True, restore_main_menu=False
+    )

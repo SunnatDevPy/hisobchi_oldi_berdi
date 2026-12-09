@@ -34,6 +34,10 @@ class PrixodStates(StatesGroup):
     waiting_report_date = State()
 
 
+class QassobStates(StatesGroup):
+    waiting_qassob_photo = State()
+
+
 class NasiyaStates(StatesGroup):
     waiting_debt_supplier = State()
     waiting_debt_amount = State()

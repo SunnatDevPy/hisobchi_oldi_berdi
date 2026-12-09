@@ -274,10 +274,11 @@ def test_group_admin_deeplinks_and_quick_bind_kb():
     from bot.keyboards import GROUP_ADMIN_RIGHTS, groups_config_kb, quick_bind_group_kb
 
     kb = groups_config_kb("hisobchi_my_bot")
-    urls = [row[0].url for row in kb.inline_keyboard[:3]]
+    urls = [row[0].url for row in kb.inline_keyboard[:4]]
     assert urls[0] == f"https://t.me/hisobchi_my_bot?startgroup=bind_nakladnoy&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[1] == f"https://t.me/hisobchi_my_bot?startgroup=bind_prixod&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[2] == f"https://t.me/hisobchi_my_bot?startgroup=bind_kassa&admin={GROUP_ADMIN_RIGHTS}"
+    assert urls[3] == f"https://t.me/hisobchi_my_bot?startgroup=bind_qassob&admin={GROUP_ADMIN_RIGHTS}"
 
     qkb = quick_bind_group_kb(-100999)
     cbs = [row[0].callback_data for row in qkb.inline_keyboard]
@@ -285,6 +286,7 @@ def test_group_admin_deeplinks_and_quick_bind_kb():
         "grp:qbind:nakladnoy:-100999",
         "grp:qbind:prixod:-100999",
         "grp:qbind:kassa:-100999",
+        "grp:qbind:qassob:-100999",
     ]
 
 
@@ -1865,8 +1867,9 @@ def test_mobile_apk_rest_api_and_group_posting(tmp_path: Path, monkeypatch):
                 assert r_hub1.status_code == 200
                 hub1 = r_hub1.json()
                 assert hub1["bot_username"] == "hisobchi_test_bot"
-                assert len(hub1["groups"]) == 3
+                assert len(hub1["groups"]) == 4
                 assert "startgroup=bind_prixod" in hub1["groups"][1]["bind_url"]
+                assert "startgroup=bind_qassob" in hub1["groups"][3]["bind_url"]
 
                 r_bind_kassa = await client.post(
                     "/settings/groups",
@@ -5211,6 +5214,140 @@ def test_settled_later_debt_preserved_on_origin_session_and_backfilled(tmp_path)
                 assert reverted.session_id == s_dec2.id
                 assert reverted.origin_session_id is None
                 assert reverted.is_debt is True
+        finally:
+            await eng.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monkeypatch):
+    """Verify 1-to-1 YesPOS SKU consolidation, Russian words, .xlsx output, and group auto-read ON/OFF."""
+    import io
+    import openpyxl
+    from types import SimpleNamespace
+    from services.qassob_prixod import (
+        DEFAULT_YESPOS_RAW_MEAT,
+        build_qassob_prixod_excel,
+        build_qassob_result_from_payload,
+        format_qassob_written_report,
+        int_to_russian_words,
+    )
+    import bot.handlers.qassob_prixod as qassob_handler
+    from database.crud import get_app_setting, set_app_setting, set_group_config
+
+    # 1. Exact Dec 6, 2026 raw spreadsheet rows (25 active cells -> 21 consolidated YesPOS SKUs)
+    dec6_payload = {
+        "is_butcher_table": True,
+        "report_date": "06.12.2026",
+        "mol_total_kg": 138.7,
+        "mol_total_sum": 21_755_200,
+        "qoy_total_kg": 100.3,
+        "qoy_total_sum": 16_934_500,
+        "grand_total_sum": 38_689_700,
+        "rows": [
+            {"animal": "mol", "section": "qovurga", "raw_name": "sarpanja laxm", "qty_kg": 25.8, "unit_cost": 183000, "line_total": 4721400},
+            {"animal": "mol", "section": "qovurga", "raw_name": "sarpanja suyakli", "qty_kg": 15.3, "unit_cost": 150000, "line_total": 2295000},
+            {"animal": "mol", "section": "qovurga", "raw_name": "atxot qiymaga", "qty_kg": 3.5, "unit_cost": 160000, "line_total": 560000},
+            {"animal": "mol", "section": "qovurga", "raw_name": "ragu", "qty_kg": 2.5, "unit_cost": 20000, "line_total": 50000},
+            {"animal": "mol", "section": "qol", "raw_name": "laxm", "qty_kg": 25.0, "unit_cost": 183000, "line_total": 4575000},
+            {"animal": "mol", "section": "qol", "raw_name": "kachalka", "qty_kg": 5.7, "unit_cost": 160000, "line_total": 912000},
+            {"animal": "mol", "section": "qol", "raw_name": "matalshka", "qty_kg": 3.8, "unit_cost": 95000, "line_total": 361000},
+            {"animal": "mol", "section": "qol", "raw_name": "suyak ilik", "qty_kg": 4.5, "unit_cost": 30000, "line_total": 135000},
+            {"animal": "mol", "section": "son", "raw_name": "ichki son", "qty_kg": 8.7, "unit_cost": 183000, "line_total": 1592100},
+            {"animal": "mol", "section": "son", "raw_name": "tashqi son", "qty_kg": 11.5, "unit_cost": 183000, "line_total": 2104500},
+            {"animal": "mol", "section": "son", "raw_name": "kors", "qty_kg": 4.8, "unit_cost": 183000, "line_total": 878400},
+            {"animal": "mol", "section": "son", "raw_name": "yablochka", "qty_kg": 7.1, "unit_cost": 183000, "line_total": 1299300},
+            {"animal": "mol", "section": "son", "raw_name": "kachalka", "qty_kg": 6.8, "unit_cost": 160000, "line_total": 1088000},
+            {"animal": "mol", "section": "son", "raw_name": "matalishka", "qty_kg": 2.6, "unit_cost": 95000, "line_total": 247000},
+            {"animal": "mol", "section": "son", "raw_name": "suyak ilik", "qty_kg": 3.2, "unit_cost": 30000, "line_total": 96000},
+            {"animal": "mol", "section": "son", "raw_name": "dum", "qty_kg": 1.5, "unit_cost": 155000, "line_total": 232500},
+            {"animal": "mol", "section": "son", "raw_name": "jigar", "qty_kg": 6.4, "unit_cost": 95000, "line_total": 608000},
+            {"animal": "qoy", "section": "qoy", "raw_name": "dumba", "qty_kg": 20.7, "unit_cost": 135000, "line_total": 2794500},
+            {"animal": "qoy", "section": "qoy", "raw_name": "qo'l", "qty_kg": 14.5, "unit_cost": 180000, "line_total": 2610000},
+            {"animal": "qoy", "section": "qoy", "raw_name": "son", "qty_kg": 30.3, "unit_cost": 180000, "line_total": 5454000},
+            {"animal": "qoy", "section": "qoy", "raw_name": "biqin", "qty_kg": 6.5, "unit_cost": 180000, "line_total": 1170000},
+            {"animal": "qoy", "section": "qoy", "raw_name": "bo'yin", "qty_kg": 10.2, "unit_cost": 180000, "line_total": 1836000},
+            {"animal": "qoy", "section": "qoy", "raw_name": "kareyka", "qty_kg": 9.7, "unit_cost": 180000, "line_total": 1746000},
+            {"animal": "qoy", "section": "qoy", "raw_name": "lenta", "qty_kg": 7.6, "unit_cost": 160000, "line_total": 1216000},
+            {"animal": "qoy", "section": "qoy", "raw_name": "jigar", "qty_kg": 0.8, "unit_cost": 135000, "line_total": 108000},
+        ],
+    }
+
+    res = build_qassob_result_from_payload(dec6_payload, catalog=dict(DEFAULT_YESPOS_RAW_MEAT))
+    assert res.report_date == "2026-12-06"
+    assert res.is_math_exact is True
+    assert len(res.items) == 21
+    assert res.total_kg == 239.0
+    assert res.total_cost_sum == 38_689_700.0
+    assert res.total_sale_sum == 39_872_200.0
+
+    by_sku = {it.sku: it for it in res.items}
+    assert by_sku["10560"].qty_kg == 16.0  # 3.5 + 5.7 + 6.8
+    assert by_sku["10536"].qty_kg == 6.4   # 3.8 + 2.6
+    assert by_sku["10184"].qty_kg == 7.7   # 4.5 + 3.2
+
+    assert (
+        int_to_russian_words(38_689_700)
+        == "Тридцать Восемь Миллионов Шестьсот Восемьдесят Девять Тысяч Семьсот"
+    )
+
+    txt = format_qassob_written_report(res, html_mode=False)
+    assert "10562" in txt and "10560" in txt and "38 689 700" in txt
+
+    xlsx_bytes = build_qassob_prixod_excel(res, order_number="15017")
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
+    assert "Sheet1" in wb.sheetnames and "Xom go'sht tafsiloti" in wb.sheetnames
+    ws = wb["Sheet1"]
+    assert ws["B2"].value == "Заказ на покупку № 15017"
+    assert ws["F30"].value == 239
+    assert ws["H30"].value == 38_689_700.0
+    assert ws["J30"].value == 39_872_200.0
+
+    # 2. Verify group auto-read toggle ON vs OFF
+    async def scenario():
+        db_file = tmp_path / "qassob_toggle.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(qassob_handler, "async_session_maker", maker)
+        try:
+            async with maker() as db:
+                await set_group_config(db, "qassob", -100777888, "Qassoblar Guruhi")
+                assert await get_app_setting(db, "qassob_group_auto_read", "on") == "on"
+
+            replies = []
+            docs = []
+
+            async def fake_download(_msg):
+                return b"fake_jpg_bytes"
+
+            async def fake_extract(_bytes):
+                return True, res
+
+            monkeypatch.setattr(qassob_handler, "_download_message_image_bytes", fake_download)
+            monkeypatch.setattr(qassob_handler, "extract_qassob_prixod_from_image", fake_extract)
+
+            class FakeGroupMsg:
+                def __init__(self, chat_id):
+                    self.chat = SimpleNamespace(id=chat_id, type="supergroup")
+                    self.photo = [SimpleNamespace(file_id="ph1")]
+                    self.document = None
+
+                async def reply(self, text, parse_mode=None):
+                    replies.append(text)
+
+                async def reply_document(self, doc, caption="", parse_mode=None):
+                    docs.append((doc.filename, caption))
+
+            # Auto-read ON -> replies with written list + .xlsx
+            await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
+            assert len(replies) == 1 and len(docs) == 1
+            assert docs[0][0] == "Qassob_Prixod_2026-12-06.xlsx"
+
+            # Auto-read OFF -> does nothing
+            async with maker() as db:
+                await set_app_setting(db, "qassob_group_auto_read", "off")
+            await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
+            assert len(replies) == 1 and len(docs) == 1
         finally:
             await eng.dispose()
 

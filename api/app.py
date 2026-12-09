@@ -380,6 +380,7 @@ _GROUP_ROLES: tuple[tuple[str, str], ...] = (
     ("nakladnoy", "📸 Nakladnoy guruhi"),
     ("prixod", "👑 Prixod (ITOG) guruhi"),
     ("kassa", "💰 Kassa / Rahbariyat guruhi"),
+    ("qassob", "🥩 Qassoblar guruhi"),
 )
 _GROUP_ROLE_TITLES = dict(_GROUP_ROLES)
 
@@ -2740,6 +2741,7 @@ def create_api_app() -> FastAPI:
             ar_enabled = await get_app_setting(db, "auto_report_enabled", "1")
             ar_time = await get_app_setting(db, "auto_report_time", "23:00")
             round_mode = await get_app_setting(db, "round_mode", "floor_1000")
+            qassob_auto = await get_app_setting(db, "qassob_group_auto_read", "on")
             ai_stats = await get_ai_usage_stats(db)
             db_roles = await list_user_roles(db)
 
@@ -2792,6 +2794,7 @@ def create_api_app() -> FastAPI:
                 "auto_report_enabled": (ar_enabled or "1").strip() == "1",
                 "auto_report_time": ar_time or "23:00",
                 "round_mode": round_mode or "floor_1000",
+                "qassob_group_auto_read": (qassob_auto or "on").strip().lower() != "off",
             },
             "ai_stats": ai_stats,
             "users": users,
@@ -2905,7 +2908,96 @@ def create_api_app() -> FastAPI:
                 )
             if payload.auto_report_time is not None:
                 await set_app_setting(db, "auto_report_time", payload.auto_report_time)
+            if payload.qassob_group_auto_read is not None:
+                await set_app_setting(
+                    db,
+                    "qassob_group_auto_read",
+                    "on" if payload.qassob_group_auto_read else "off",
+                )
         return {"ok": True, "message": "✅ Bot sozlamalari saqlandi"}
+
+    @app.post("/qassob/ocr")
+    async def qassob_ocr_endpoint(
+        photo: UploadFile = File(...),
+        send_to_telegram: bool = Query(default=True),
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> dict:
+        from services.qassob_prixod import (
+            build_qassob_prixod_excel,
+            extract_qassob_prixod_from_image,
+            format_qassob_written_report,
+        )
+
+        raw = await photo.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Rasm fayli bo'sh")
+        if len(raw) > 16 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Rasm hajmi 16 MB dan oshmasligi kerak")
+
+        is_table, result = await extract_qassob_prixod_from_image(raw)
+        if not is_table or result is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Rasmda Mol / Qo'y go'sht kirim jadvali aniqlanmadi",
+            )
+
+        written_plain = format_qassob_written_report(result, html_mode=False)
+        written_html = format_qassob_written_report(result, html_mode=True)
+        xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+        fname = f"Qassob_Prixod_{result.report_date}.xlsx"
+
+        sent_tg = False
+        if send_to_telegram:
+            bot = get_bot()
+            if bot is not None and user.user_id:
+                try:
+                    from aiogram.types import BufferedInputFile
+
+                    await bot.send_message(user.user_id, written_html, parse_mode="HTML")
+                    await bot.send_document(
+                        user.user_id,
+                        BufferedInputFile(xlsx_bytes, filename=fname),
+                        caption=(
+                            f"📥 <b>{fname}</b>\n"
+                            f"🥩 {len(result.items)} pozitsiya • <b>{result.total_kg:g} kg</b> • "
+                            f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
+                        ),
+                        parse_mode="HTML",
+                    )
+                    sent_tg = True
+                except Exception as exc:
+                    logger.warning("Failed sending Qassob Excel to Telegram user %s: %s", user.user_id, exc)
+
+        return {
+            "ok": True,
+            "report_date": result.report_date,
+            "filename": fname,
+            "written_text": written_plain,
+            "total_kg": result.total_kg,
+            "total_cost_sum": result.total_cost_sum,
+            "total_sale_sum": result.total_sale_sum,
+            "mol_kg": result.mol_kg,
+            "mol_cost_sum": result.mol_cost_sum,
+            "qoy_kg": result.qoy_kg,
+            "qoy_cost_sum": result.qoy_cost_sum,
+            "warnings": result.warnings,
+            "sent_to_telegram": sent_tg,
+            "items": [
+                {
+                    "sku": it.sku,
+                    "name": it.name,
+                    "category_name": it.category_name,
+                    "unit": it.unit,
+                    "qty_kg": it.qty_kg,
+                    "unit_cost": it.unit_cost,
+                    "cost_sum": it.cost_sum,
+                    "sale_price": it.sale_price,
+                    "sale_sum": it.sale_sum,
+                    "sources": it.sources,
+                }
+                for it in result.items
+            ],
+        }
 
     @app.post("/settings/roles")
     async def save_user_role_endpoint(

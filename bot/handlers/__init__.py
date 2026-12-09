@@ -7,6 +7,7 @@ from bot.handlers.apk_link import router as apk_router
 from bot.handlers.nasiya import router as nasiya_router
 from bot.handlers.navigation import router as navigation_router
 from bot.handlers.prixod_itog import router as prixod_router
+from bot.handlers.qassob_prixod import router as qassob_router
 from bot.handlers.settings_groups import router as settings_router
 from bot.handlers.wallet_nakladnoy import router as wallet_router
 
@@ -20,6 +21,7 @@ def get_main_router() -> Router:
     root.include_router(apk_router)
     root.include_router(nasiya_router)
     root.include_router(settings_router)
+    root.include_router(qassob_router)
     root.include_router(prixod_router)
     # wallet_router contains FSM text handlers & fallback photo/voice/text handlers, so include last.
     root.include_router(wallet_router)

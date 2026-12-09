@@ -100,6 +100,11 @@ def more_menu_kb(role: str = ROLE_ADMIN, show_webapp: bool = False) -> InlineKey
         rows.append(
             [
                 InlineKeyboardButton(text="👑 Prixod (ITOG)", callback_data="more:prixod"),
+                InlineKeyboardButton(text="🥩 Qassob Prixod", callback_data="more:qassob"),
+            ]
+        )
+        rows.append(
+            [
                 InlineKeyboardButton(text="📥 Excel hisobotlar", callback_data="export:menu"),
             ]
         )
@@ -992,8 +997,16 @@ def build_add_to_group_url(bot_username: str, role: str) -> str:
     return f"https://t.me/{clean_username}?startgroup=bind_{role}&admin={GROUP_ADMIN_RIGHTS}"
 
 
-def groups_config_kb(bot_username: str = "hisobchi_my_own_bot") -> InlineKeyboardMarkup:
+def groups_config_kb(
+    bot_username: str = "hisobchi_my_own_bot",
+    qassob_auto_read: bool = True,
+) -> InlineKeyboardMarkup:
     """Group binding menu with 1-click Telegram Admin Picker + manual ID fallback."""
+    qassob_toggle_lbl = (
+        "🥩 Qassob guruhdan o'qish: 🟢 YOQILGAN"
+        if qassob_auto_read
+        else "🥩 Qassob guruhdan o'qish: 🔴 O'CHIQ"
+    )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -1015,9 +1028,24 @@ def groups_config_kb(bot_username: str = "hisobchi_my_own_bot") -> InlineKeyboar
                 )
             ],
             [
+                InlineKeyboardButton(
+                    text="➕ 🥩 Qassoblar guruhiga qo'shish (Admin)",
+                    url=build_add_to_group_url(bot_username, "qassob"),
+                )
+            ],
+            [
                 InlineKeyboardButton(text="🆔 Nakladnoy", callback_data="grp:set_id:nakladnoy"),
                 InlineKeyboardButton(text="🆔 Prixod", callback_data="grp:set_id:prixod"),
+            ],
+            [
                 InlineKeyboardButton(text="🆔 Kassa", callback_data="grp:set_id:kassa"),
+                InlineKeyboardButton(text="🆔 Qassob", callback_data="grp:set_id:qassob"),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=qassob_toggle_lbl,
+                    callback_data="grp:toggle_qassob",
+                )
             ],
             [
                 InlineKeyboardButton(
@@ -1052,8 +1080,41 @@ def quick_bind_group_kb(chat_id: int) -> InlineKeyboardMarkup:
                     callback_data=f"grp:qbind:kassa:{chat_id}",
                 )
             ],
+            [
+                InlineKeyboardButton(
+                    text="🥩 Qassoblar guruhi",
+                    callback_data=f"grp:qbind:qassob:{chat_id}",
+                )
+            ],
         ]
     )
+
+
+def qassob_home_kb(
+    is_admin: bool,
+    group_bound: bool,
+    auto_read_on: bool,
+    bot_username: str = "hisobchi_my_own_bot",
+) -> InlineKeyboardMarkup:
+    """Inline controls on the 🥩 Qassob Prixod prompt screen."""
+    rows: list[list[InlineKeyboardButton]] = []
+    if is_admin:
+        toggle_lbl = (
+            "🟢 Guruhdan avto-o'qish: YOQILGAN"
+            if auto_read_on
+            else "🔴 Guruhdan avto-o'qish: O'CHIQ"
+        )
+        rows.append([InlineKeyboardButton(text=toggle_lbl, callback_data="qassob:toggle_auto")])
+        if not group_bound:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="➕ 🥩 Qassoblar guruhiga ulash (Admin)",
+                        url=build_add_to_group_url(bot_username, "qassob"),
+                    )
+                ]
+            )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def suppliers_list_kb(suppliers: Sequence[SupplierConfig]) -> InlineKeyboardMarkup:
