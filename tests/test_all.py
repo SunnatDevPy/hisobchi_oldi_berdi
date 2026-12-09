@@ -5562,16 +5562,18 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
             monkeypatch.setattr(norin_handler, "async_session_maker", maker)
             monkeypatch.setattr(norin_handler, "_download_image_with_uid", fake_norin_dl)
             monkeypatch.setattr(norin_handler, "extract_norin_stickers_from_image", fake_norin_ocr)
+            # Default Norin Excel is OFF -> sends written report ONLY (no .xlsx)
             await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
             assert len(norin_replies) == 2 and "qabul qilindi, jarayonda" in norin_replies[0].lower()
             assert len(norin_deleted) == 1 and "qabul qilindi, jarayonda" in norin_deleted[0].lower()
-            assert len(norin_docs) == 1 and norin_docs[0][0] == "Norin_Prixod_2026-12-08.xlsx"
+            assert len(norin_docs) == 0
 
-            # Excel OFF -> sends written report ONLY (no .xlsx)
+            # Excel ON -> sends written report + .xlsx
             async with maker() as db:
-                await set_app_setting(db, "norin_excel_enabled", "off")
+                await set_app_setting(db, "norin_excel_enabled", "on")
             await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
             assert len(norin_replies) == 4 and len(norin_docs) == 1
+            assert norin_docs[0][0] == "Norin_Prixod_2026-12-08.xlsx"
         finally:
             await eng.dispose()
 

@@ -2746,7 +2746,7 @@ def create_api_app() -> FastAPI:
             qassob_auto = await get_app_setting(db, "qassob_group_auto_read", "on")
             norin_auto = await get_app_setting(db, "norin_group_auto_read", "on")
             qassob_excel = await get_app_setting(db, "qassob_excel_enabled", "on")
-            norin_excel = await get_app_setting(db, "norin_excel_enabled", "on")
+            norin_excel = await get_app_setting(db, "norin_excel_enabled", "off")
             from services.norin_prixod import get_norin_cost_prices
 
             norin_ot_cost, norin_mol_cost = await get_norin_cost_prices(db)
@@ -2805,7 +2805,7 @@ def create_api_app() -> FastAPI:
                 "qassob_group_auto_read": (qassob_auto or "on").strip().lower() != "off",
                 "norin_group_auto_read": (norin_auto or "on").strip().lower() != "off",
                 "qassob_excel_enabled": (qassob_excel or "on").strip().lower() != "off",
-                "norin_excel_enabled": (norin_excel or "on").strip().lower() != "off",
+                "norin_excel_enabled": (norin_excel or "off").strip().lower() == "on",
                 "norin_ot_cost": norin_ot_cost,
                 "norin_mol_cost": norin_mol_cost,
             },
@@ -3114,8 +3114,8 @@ def create_api_app() -> FastAPI:
 
         async with async_session_maker() as db:
             ot_cost, mol_cost = await get_norin_cost_prices(db)
-            excel_val = await get_app_setting(db, "norin_excel_enabled", "on")
-        excel_on = (excel_val or "on").strip().lower() != "off"
+            excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
+        excel_on = (excel_val or "off").strip().lower() == "on"
 
         result = build_norin_result(
             all_stickers,

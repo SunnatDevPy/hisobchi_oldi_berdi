@@ -14197,7 +14197,7 @@ class _TelegramGroupsAndBotSettingsSheetState
     final qassobAuto = prefs['qassob_group_auto_read'] != false;
     final norinAuto = prefs['norin_group_auto_read'] != false;
     final qassobExcel = prefs['qassob_excel_enabled'] != false;
-    final norinExcel = prefs['norin_excel_enabled'] != false;
+    final norinExcel = prefs['norin_excel_enabled'] == true;
     final calls = (aiStats['calls'] as num?)?.toInt() ?? 0;
     final monthTokens = (aiStats['month_tokens'] as num?)?.toInt() ?? 0;
 

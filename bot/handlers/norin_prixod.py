@@ -60,12 +60,12 @@ async def _load_norin_state() -> Tuple[Optional[str], bool, bool, float, float, 
     async with async_session_maker() as db:
         cfg = await get_group_config(db, "norin")
         auto_val = await get_app_setting(db, "norin_group_auto_read", "on")
-        excel_val = await get_app_setting(db, "norin_excel_enabled", "on")
+        excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
         ot_cost, mol_cost = await get_norin_cost_prices(db)
     bound = bool(cfg and cfg.chat_id)
     title = (cfg.title or str(cfg.chat_id)) if bound else None
     auto_on = (auto_val or "on").strip().lower() != "off"
-    excel_on = (excel_val or "on").strip().lower() != "off"
+    excel_on = (excel_val or "off").strip().lower() == "on"
     return title, bound, auto_on, ot_cost, mol_cost, excel_on
 
 
@@ -173,8 +173,8 @@ async def cb_norin_toggle_excel(cb: CallbackQuery) -> None:
     if await deny_if_unauthorized(cb, ("admin",)):
         return
     async with async_session_maker() as db:
-        cur = await get_app_setting(db, "norin_excel_enabled", "on")
-        cur_on = (cur or "on").strip().lower() != "off"
+        cur = await get_app_setting(db, "norin_excel_enabled", "off")
+        cur_on = (cur or "off").strip().lower() == "on"
         await set_app_setting(db, "norin_excel_enabled", "off" if cur_on else "on")
     grp_title, bound, auto_on, ot_cost, mol_cost, excel_on = await _load_norin_state()
     username = await get_bot_username(cb.bot)
@@ -317,12 +317,12 @@ async def _process_norin_messages(
     any_dup = False
     daily_stickers: List[NorinStickerItem] = []
 
-    excel_on = True
+    excel_on = False
     try:
         async with async_session_maker() as db:
             ot_cost, mol_cost = await get_norin_cost_prices(db)
-            excel_val = await get_app_setting(db, "norin_excel_enabled", "on")
-            excel_on = (excel_val or "on").strip().lower() != "off"
+            excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
+            excel_on = (excel_val or "off").strip().lower() == "on"
 
         for msg in messages:
             img_bytes, uniq_id = await _download_image_with_uid(msg)
