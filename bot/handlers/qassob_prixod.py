@@ -257,15 +257,40 @@ async def handle_qassob_group_photo(message: Message) -> None:
         if (auto_val or "on").strip().lower() == "off":
             return
 
+    wait_msg: Optional[Message] = None
+    with suppress(Exception):
+        wait_msg = await message.reply(
+            "⏳ <b>Rasm qabul qilindi, jarayonda...</b>",
+            parse_mode="HTML",
+        )
+
     img_bytes = await _download_message_image_bytes(message)
     if not img_bytes:
+        if wait_msg:
+            with suppress(Exception):
+                await wait_msg.delete()
         return
 
     try:
         is_table, result = await extract_qassob_prixod_from_image(img_bytes)
+    except GeminiRateLimitError:
+        if wait_msg:
+            with suppress(Exception):
+                await wait_msg.edit_text(
+                    "⚠️ AI vaqtincha band (rate limit). Bir necha soniyadan so'ng qayta yuboring.",
+                    parse_mode="HTML",
+                )
+        return
     except Exception as exc:
         logger.warning("Group Qassob OCR skipped on error in chat %s: %s", message.chat.id, exc)
+        if wait_msg:
+            with suppress(Exception):
+                await wait_msg.delete()
         return
+
+    if wait_msg:
+        with suppress(Exception):
+            await wait_msg.delete()
 
     # Silently ignore non-table photos in the group so normal chat images never trigger bot replies
     if not is_table or result is None:

@@ -255,7 +255,15 @@ async def _process_norin_messages(
     """Process one or more Norin sticker photos (single photo or media_group album) together."""
     anchor = messages[0]
     wait_msg: Optional[Message] = None
-    if not is_group:
+    if is_group:
+        status_txt = (
+            f"⏳ <b>{len(messages)} ta rasm qabul qilindi, jarayonda...</b>"
+            if len(messages) > 1
+            else "⏳ <b>Rasm qabul qilindi, jarayonda...</b>"
+        )
+        with suppress(Exception):
+            wait_msg = await anchor.reply(status_txt, parse_mode="HTML")
+    else:
         wait_msg = await anchor.answer(
             f"⏳ <b>Norin cheklari AI orqali o'qilmoqda ({len(messages)} ta rasm)...</b>",
             parse_mode="HTML",
@@ -288,10 +296,17 @@ async def _process_norin_messages(
                     any_dup = True
                 daily_stickers = day_items
     except GeminiRateLimitError:
-        if wait_msg:
-            with suppress(Exception):
-                await wait_msg.delete()
-        if not is_group:
+        if is_group:
+            if wait_msg:
+                with suppress(Exception):
+                    await wait_msg.edit_text(
+                        "⚠️ AI vaqtincha band (rate limit). Bir necha soniyadan so'ng qayta yuboring.",
+                        parse_mode="HTML",
+                    )
+        else:
+            if wait_msg:
+                with suppress(Exception):
+                    await wait_msg.delete()
             await anchor.answer("⚠️ AI band (rate limit). 5 soniyadan so'ng qayta urinib ko'ring.")
         return
     except Exception as exc:

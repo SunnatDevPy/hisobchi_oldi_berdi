@@ -5318,6 +5318,7 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
                 assert await get_app_setting(db, "qassob_group_auto_read", "on") == "on"
 
             replies = []
+            deleted_msgs = []
             docs = []
 
             async def fake_download(_msg):
@@ -5329,6 +5330,13 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
             monkeypatch.setattr(qassob_handler, "_download_message_image_bytes", fake_download)
             monkeypatch.setattr(qassob_handler, "extract_qassob_prixod_from_image", fake_extract)
 
+            class FakeStatusMsg:
+                def __init__(self, text):
+                    self.text = text
+
+                async def delete(self):
+                    deleted_msgs.append(self.text)
+
             class FakeGroupMsg:
                 def __init__(self, chat_id):
                     self.chat = SimpleNamespace(id=chat_id, type="supergroup")
@@ -5337,20 +5345,23 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
 
                 async def reply(self, text, parse_mode=None):
                     replies.append(text)
+                    return FakeStatusMsg(text)
 
                 async def reply_document(self, doc, caption="", parse_mode=None):
                     docs.append((doc.filename, caption))
 
-            # Auto-read ON -> replies with written list + .xlsx
+            # Auto-read ON -> replies with "qabul qilindi, jarayonda...", deletes it, then sends written list + .xlsx
             await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
-            assert len(replies) == 1 and len(docs) == 1
+            assert len(replies) == 2 and "qabul qilindi, jarayonda" in replies[0].lower()
+            assert len(deleted_msgs) == 1 and "qabul qilindi, jarayonda" in deleted_msgs[0].lower()
+            assert len(docs) == 1
             assert docs[0][0] == "Qassob_Prixod_2026-12-06.xlsx"
 
             # Auto-read OFF -> does nothing
             async with maker() as db:
                 await set_app_setting(db, "qassob_group_auto_read", "off")
             await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
-            assert len(replies) == 1 and len(docs) == 1
+            assert len(replies) == 2 and len(docs) == 1
         finally:
             await eng.dispose()
 
@@ -5478,6 +5489,50 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
             monkeypatch.setattr(qassob_handler, "async_session_maker", maker)
             assert await qassob_handler._IsBoundQassobGroup()(fake_msg) is False
             assert await norin_handler._IsBoundNorinGroup()(fake_msg) is True
+
+            # Verify group processing sends "qabul qilindi, jarayonda...", deletes it, and replies with report + .xlsx
+            norin_replies = []
+            norin_deleted = []
+            norin_docs = []
+
+            async def fake_norin_dl(_msg):
+                return b"fake_norin_jpg", "u_norin_status_1"
+
+            async def fake_norin_ocr(_bytes):
+                return True, mol_stickers, []
+
+            monkeypatch.setattr(norin_handler, "_download_image_with_uid", fake_norin_dl)
+            monkeypatch.setattr(norin_handler, "extract_norin_stickers_from_image", fake_norin_ocr)
+
+            class FakeNorinStatus:
+                def __init__(self, text):
+                    self.text = text
+
+                async def delete(self):
+                    norin_deleted.append(self.text)
+
+            class FakeNorinGroupMsg:
+                def __init__(self):
+                    self.chat = SimpleNamespace(id=-100888999, type="supergroup")
+                    self.photo = [SimpleNamespace(file_id="p1", file_unique_id="u_norin_status_1")]
+                    self.document = None
+                    self.media_group_id = None
+
+                async def reply(self, text, parse_mode=None, reply_markup=None):
+                    norin_replies.append(text)
+                    return FakeNorinStatus(text)
+
+                async def reply_document(self, doc, caption="", parse_mode=None):
+                    norin_docs.append((doc.filename, caption))
+
+            monkeypatch.undo()
+            monkeypatch.setattr(norin_handler, "async_session_maker", maker)
+            monkeypatch.setattr(norin_handler, "_download_image_with_uid", fake_norin_dl)
+            monkeypatch.setattr(norin_handler, "extract_norin_stickers_from_image", fake_norin_ocr)
+            await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
+            assert len(norin_replies) == 2 and "qabul qilindi, jarayonda" in norin_replies[0].lower()
+            assert len(norin_deleted) == 1 and "qabul qilindi, jarayonda" in norin_deleted[0].lower()
+            assert len(norin_docs) == 1 and norin_docs[0][0] == "Norin_Prixod_2026-12-08.xlsx"
         finally:
             await eng.dispose()
 
