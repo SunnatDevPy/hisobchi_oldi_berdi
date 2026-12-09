@@ -274,11 +274,12 @@ def test_group_admin_deeplinks_and_quick_bind_kb():
     from bot.keyboards import GROUP_ADMIN_RIGHTS, groups_config_kb, quick_bind_group_kb
 
     kb = groups_config_kb("hisobchi_my_bot")
-    urls = [row[0].url for row in kb.inline_keyboard[:4]]
+    urls = [row[0].url for row in kb.inline_keyboard[:5]]
     assert urls[0] == f"https://t.me/hisobchi_my_bot?startgroup=bind_nakladnoy&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[1] == f"https://t.me/hisobchi_my_bot?startgroup=bind_prixod&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[2] == f"https://t.me/hisobchi_my_bot?startgroup=bind_kassa&admin={GROUP_ADMIN_RIGHTS}"
     assert urls[3] == f"https://t.me/hisobchi_my_bot?startgroup=bind_qassob&admin={GROUP_ADMIN_RIGHTS}"
+    assert urls[4] == f"https://t.me/hisobchi_my_bot?startgroup=bind_norin&admin={GROUP_ADMIN_RIGHTS}"
 
     qkb = quick_bind_group_kb(-100999)
     cbs = [row[0].callback_data for row in qkb.inline_keyboard]
@@ -287,6 +288,7 @@ def test_group_admin_deeplinks_and_quick_bind_kb():
         "grp:qbind:prixod:-100999",
         "grp:qbind:kassa:-100999",
         "grp:qbind:qassob:-100999",
+        "grp:qbind:norin:-100999",
     ]
 
 
@@ -1867,9 +1869,10 @@ def test_mobile_apk_rest_api_and_group_posting(tmp_path: Path, monkeypatch):
                 assert r_hub1.status_code == 200
                 hub1 = r_hub1.json()
                 assert hub1["bot_username"] == "hisobchi_test_bot"
-                assert len(hub1["groups"]) == 4
+                assert len(hub1["groups"]) == 5
                 assert "startgroup=bind_prixod" in hub1["groups"][1]["bind_url"]
                 assert "startgroup=bind_qassob" in hub1["groups"][3]["bind_url"]
+                assert "startgroup=bind_norin" in hub1["groups"][4]["bind_url"]
 
                 r_bind_kassa = await client.post(
                     "/settings/groups",
@@ -5348,6 +5351,127 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
                 await set_app_setting(db, "qassob_group_auto_read", "off")
             await qassob_handler.handle_qassob_group_photo(FakeGroupMsg(-100777888))
             assert len(replies) == 1 and len(docs) == 1
+        finally:
+            await eng.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, monkeypatch):
+    """Verify Norin PLU 77/78 ignores sticker retail price, applies editable kelish tani, accumulates daily stickers, and obeys ON/OFF toggle."""
+    import io
+    import openpyxl
+    from types import SimpleNamespace
+    from services.norin_prixod import (
+        build_norin_prixod_excel,
+        build_norin_result,
+        clear_norin_day_entries,
+        format_norin_written_report,
+        get_norin_cost_prices,
+        parse_norin_stickers_payload,
+        save_norin_stickers_and_load_day,
+        set_norin_cost_price,
+    )
+    import bot.handlers.norin_prixod as norin_handler
+    from database.crud import set_app_setting, set_group_config
+
+    # 1. Verify notebook 4-sticker batch (03.12.2026): sticker retail price 125,000 is IGNORED; kelish tani 110,000 is used!
+    nb_payload = {
+        "is_norin_sticker": True,
+        "stickers": [
+            {"kind": "ot", "plu": "77", "sticker_date": "03-12-2026", "weight_kg": 5.310, "sticker_unit_price": 125000, "sticker_total_price": 663750},
+            {"kind": "ot", "plu": "77", "sticker_date": "03-12-2026", "weight_kg": 5.835, "sticker_unit_price": 125000, "sticker_total_price": 729375},
+            {"kind": "ot", "plu": "77", "sticker_date": "03-12-2026", "weight_kg": 5.425, "sticker_unit_price": 125000, "sticker_total_price": 678125},
+            {"kind": "ot", "plu": "77", "sticker_date": "03-12-2026", "weight_kg": 5.290, "sticker_unit_price": 125000, "sticker_total_price": 661250},
+        ],
+    }
+    nb_stickers, nb_warns = parse_norin_stickers_payload(nb_payload)
+    assert len(nb_stickers) == 4 and nb_warns == []
+    nb_res = build_norin_result(nb_stickers, ot_cost_per_kg=110_000, mol_cost_per_kg=125_000)
+    assert nb_res.report_date == "2026-12-03"
+    assert nb_res.total_kg == 21.86
+    assert nb_res.total_cost_sum == 2_404_600.0  # 21.860 * 110,000 (NOT 21.860 * 125,000!)
+
+    xlsx_bytes = build_norin_prixod_excel(nb_res)
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
+    assert "Sheet1" in wb.sheetnames and "Cheklar tafsiloti" in wb.sheetnames
+    assert wb["Sheet1"]["H10"].value == 2_404_600.0
+
+    # 2. Verify DB editable costs, daily multi-photo accumulation, duplicate photo dedup, and group ON/OFF toggle
+    async def scenario():
+        db_file = tmp_path / "norin_test.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(norin_handler, "async_session_maker", maker)
+        try:
+            async with maker() as db:
+                ot0, mol0 = await get_norin_cost_prices(db)
+                assert ot0 == 110_000.0 and mol0 == 125_000.0
+
+                # Update purchase cost prices
+                ot1, mol1 = await set_norin_cost_price(db, "ot", 115_000)
+                ot2, mol2 = await set_norin_cost_price(db, "mol", 130_000)
+                assert ot2 == 115_000.0 and mol2 == 130_000.0
+
+                # Restore to 110k / 125k and test multi-photo accumulation on 2026-12-08
+                await set_norin_cost_price(db, "ot", 110_000)
+                await set_norin_cost_price(db, "mol", 125_000)
+                await set_group_config(db, "norin", -100888999, "Norin Guruhi")
+
+                mol_stickers, _ = parse_norin_stickers_payload({
+                    "is_norin_sticker": True,
+                    "stickers": [
+                        {"kind": "mol", "plu": "78", "sticker_date": "08-12-2026", "weight_kg": 3.135, "sticker_unit_price": 150000, "sticker_total_price": 470250},
+                        {"kind": "mol", "plu": "78", "sticker_date": "08-12-2026", "weight_kg": 4.075, "sticker_unit_price": 150000, "sticker_total_price": 611250},
+                    ],
+                })
+                ot_stickers, _ = parse_norin_stickers_payload({
+                    "is_norin_sticker": True,
+                    "stickers": [
+                        {"kind": "ot", "plu": "77", "sticker_date": "08-12-2026", "weight_kg": 7.710, "sticker_unit_price": 125000, "sticker_total_price": 963750},
+                    ],
+                })
+
+                d1, dup1 = await save_norin_stickers_and_load_day(db, -100888999, mol_stickers, photo_unique_id="u_mol1")
+                assert len(d1) == 2 and dup1 is False
+                # Re-sending exact same photo_unique_id does not double-count
+                d1_dup, dup2 = await save_norin_stickers_and_load_day(db, -100888999, mol_stickers, photo_unique_id="u_mol1")
+                assert len(d1_dup) == 2 and dup2 is True
+                # Adding second photo (Ot 7.710 kg) accumulates into 08-12-2026 daily total
+                d2, dup3 = await save_norin_stickers_and_load_day(db, -100888999, ot_stickers, photo_unique_id="u_ot1")
+                assert len(d2) == 3 and dup3 is False
+
+                day_res = build_norin_result(d2, ot_cost_per_kg=110_000, mol_cost_per_kg=125_000)
+                assert day_res.total_kg == 14.92
+                assert day_res.total_cost_sum == 1_749_350.0  # 7.210*125000 (901250) + 7.710*110000 (848100)
+                txt = format_norin_written_report(day_res, html_mode=False)
+                assert "1 749 350" in txt and "10783" in txt and "11045" in txt
+
+                removed = await clear_norin_day_entries(db, -100888999, "2026-12-08")
+                assert removed == 3
+
+                # Group auto-read toggle OFF skips handler cleanly
+                await set_app_setting(db, "norin_group_auto_read", "off")
+
+            called = []
+
+            async def fake_process(msgs, *, is_group, state=None):
+                called.append(len(msgs))
+
+            monkeypatch.setattr(norin_handler, "_process_norin_messages", fake_process)
+            fake_msg = SimpleNamespace(
+                chat=SimpleNamespace(id=-100888999, type="supergroup"),
+                photo=[SimpleNamespace(file_id="p1", file_unique_id="u1")],
+                document=None,
+                media_group_id=None,
+            )
+            await norin_handler.handle_norin_group_photo(fake_msg)
+            assert called == []
+
+            async with maker() as db:
+                await set_app_setting(db, "norin_group_auto_read", "on")
+            await norin_handler.handle_norin_group_photo(fake_msg)
+            assert called == [1]
         finally:
             await eng.dispose()
 

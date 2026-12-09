@@ -366,3 +366,20 @@ class SupplierMergeLog(Base):
         DateTime(timezone=True), server_default=func.now(), index=True
     )
 
+
+class NorinStickerEntry(Base):
+    """Per-sticker weight log extracted from Norin scale label photos (isolated from cash sessions)."""
+
+    __tablename__ = "norin_sticker_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    report_date: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # ot | mol
+    plu: Mapped[str] = mapped_column(String(16), nullable=False, default="")  # 77 | 78
+    weight_kg: Mapped[float] = mapped_column(Numeric(12, 3, asdecimal=False), nullable=False)
+    photo_unique_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+

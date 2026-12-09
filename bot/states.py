@@ -38,6 +38,12 @@ class QassobStates(StatesGroup):
     waiting_qassob_photo = State()
 
 
+class NorinStates(StatesGroup):
+    waiting_norin_photo = State()
+    waiting_norin_ot_cost = State()
+    waiting_norin_mol_cost = State()
+
+
 class NasiyaStates(StatesGroup):
     waiting_debt_supplier = State()
     waiting_debt_amount = State()

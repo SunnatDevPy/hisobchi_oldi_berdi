@@ -105,6 +105,7 @@ ROLE_TITLES = {
     "prixod": "👑 Prixod (ITOG) guruhi",
     "kassa": "💰 Kassa / Rahbariyat guruhi",
     "qassob": "🥩 Qassoblar guruhi",
+    "norin": "🍜 Norin guruhi",
 }
 
 DEEP_LINK_ROLE_MAP = {
@@ -112,6 +113,7 @@ DEEP_LINK_ROLE_MAP = {
     "bind_prixod": "prixod",
     "bind_kassa": "kassa",
     "bind_qassob": "qassob",
+    "bind_norin": "norin",
 }
 
 _BOT_USERNAME: str | None = None
@@ -287,6 +289,16 @@ async def cb_more_qassob(cb: CallbackQuery, state: FSMContext) -> None:
     await start_qassob_flow(cb.message, state, actor_id=cb.from_user.id)
 
 
+@router.callback_query(F.data == "more:norin")
+async def cb_more_norin(cb: CallbackQuery, state: FSMContext) -> None:
+    if await deny_if_unauthorized(cb, ("admin", "kassir")):
+        return
+    from bot.handlers.norin_prixod import start_norin_flow
+
+    await cb.answer()
+    await start_norin_flow(cb.message, state, actor_id=cb.from_user.id)
+
+
 @router.callback_query(F.data == "more:nasiya")
 async def cb_more_nasiya(cb: CallbackQuery, state: FSMContext) -> None:
     from bot.handlers.nasiya import show_nasiya_home
@@ -411,6 +423,11 @@ async def cmd_set_qassob_group(message: Message) -> None:
     await _bind_group_command(message, "qassob")
 
 
+@router.message(Command("set_norin_group"))
+async def cmd_set_norin_group(message: Message) -> None:
+    await _bind_group_command(message, "norin")
+
+
 @router.message(Command("group_id"))
 async def cmd_group_id(message: Message) -> None:
     if not is_authorized(message.from_user.id if message.from_user else None):
@@ -442,7 +459,7 @@ async def cmd_start_group_bind(message: Message, command: CommandObject) -> None
 
     if user_id and user_id != ANONYMOUS_ADMIN_BOT_ID:
         try:
-            status_text, q_on = await _render_groups_status_with_prefs()
+            status_text, q_on, n_on = await _render_groups_status_with_prefs()
             username = await get_bot_username(message.bot)
             await message.bot.send_message(
                 chat_id=user_id,
@@ -452,7 +469,9 @@ async def cmd_start_group_bind(message: Message, command: CommandObject) -> None
                     + status_text
                 ),
                 parse_mode="HTML",
-                reply_markup=groups_config_kb(username, qassob_auto_read=q_on),
+                reply_markup=groups_config_kb(
+                    username, qassob_auto_read=q_on, norin_auto_read=n_on
+                ),
             )
         except Exception:
             pass
@@ -537,12 +556,14 @@ async def cb_group_quick_bind(cb: CallbackQuery) -> None:
         await set_group_config(db, role=role, chat_id=chat_id, title=title)
 
     username = await get_bot_username(cb.bot)
-    status_text, q_on = await _render_groups_status_with_prefs()
+    status_text, q_on, n_on = await _render_groups_status_with_prefs()
     await _safe_edit(
         cb.message,
         f"✅ <b>{html.escape(title)}</b> (<code>{chat_id}</code>) — "
         f"<b>{ROLE_TITLES.get(role, role)}</b> sifatida saqlandi!\n\n{status_text}",
-        reply_markup=groups_config_kb(username, qassob_auto_read=q_on),
+        reply_markup=groups_config_kb(
+            username, qassob_auto_read=q_on, norin_auto_read=n_on
+        ),
     )
     await cb.answer("✅ Guruh saqlandi!")
 
@@ -826,20 +847,22 @@ async def cb_set_round_mode(cb: CallbackQuery) -> None:
     await cb.answer("✅ Yaxlitlash saqlandi")
 
 
-async def _render_groups_status_with_prefs() -> tuple[str, bool]:
+async def _render_groups_status_with_prefs() -> tuple[str, bool, bool]:
     async with async_session_maker() as db:
         groups = await get_all_group_configs(db)
         qassob_auto = await get_app_setting(db, "qassob_group_auto_read", "on")
+        norin_auto = await get_app_setting(db, "norin_group_auto_read", "on")
     q_on = (qassob_auto or "on").strip().lower() != "off"
+    n_on = (norin_auto or "on").strip().lower() != "off"
     lines = ["🔗 <b>Ulangan Telegram Guruhlar:</b>\n"]
     for role, title in ROLE_TITLES.items():
         cfg = groups.get(role)
         if cfg:
-            extra = (
-                f" ({'🟢 Avto-o‘qish yoqilgan' if q_on else '🔴 Avto-o‘qish o‘chiq'})"
-                if role == "qassob"
-                else ""
-            )
+            extra = ""
+            if role == "qassob":
+                extra = f" ({'🟢 Avto-o‘qish yoqilgan' if q_on else '🔴 Avto-o‘qish o‘chiq'})"
+            elif role == "norin":
+                extra = f" ({'🟢 Avto-o‘qish yoqilgan' if n_on else '🔴 Avto-o‘qish o‘chiq'})"
             lines.append(
                 f"• <b>{title}:</b> {html.escape(cfg.title)} (<code>{cfg.chat_id}</code>){extra}"
             )
@@ -847,13 +870,13 @@ async def _render_groups_status_with_prefs() -> tuple[str, bool]:
             lines.append(f"• <b>{title}:</b> <i>Ulanmagan</i>")
     lines.append(
         "\n💡 <b>1 bosishda oson ulash:</b> Pastdagi tugmani bosing — bot guruh ID sini avtomatik saqlaydi.\n"
-        "<i>🥩 Qassoblar guruhida bot rasmlarni ko'rishi uchun botga guruhda Admin huquqi berilgan bo'lishi kerak.</i>"
+        "<i>🥩 Qassoblar va 🍜 Norin guruhlarida bot rasmlarni ko'rishi uchun botga guruhda Admin huquqi berilgan bo'lishi kerak.</i>"
     )
-    return "\n".join(lines), q_on
+    return "\n".join(lines), q_on, n_on
 
 
 async def _render_groups_status() -> str:
-    text, _ = await _render_groups_status_with_prefs()
+    text, _, _ = await _render_groups_status_with_prefs()
     return text
 
 
@@ -861,12 +884,14 @@ async def _render_groups_status() -> str:
 async def cb_groups_menu(cb: CallbackQuery) -> None:
     if await deny_if_unauthorized(cb, ("admin",)):
         return
-    text, q_on = await _render_groups_status_with_prefs()
+    text, q_on, n_on = await _render_groups_status_with_prefs()
     username = await get_bot_username(cb.bot)
     await _safe_edit(
         cb.message,
         text,
-        reply_markup=groups_config_kb(username, qassob_auto_read=q_on),
+        reply_markup=groups_config_kb(
+            username, qassob_auto_read=q_on, norin_auto_read=n_on
+        ),
     )
     await cb.answer()
 
@@ -879,17 +904,43 @@ async def cb_toggle_qassob_group_read(cb: CallbackQuery) -> None:
         cur = await get_app_setting(db, "qassob_group_auto_read", "on")
         cur_on = (cur or "on").strip().lower() != "off"
         await set_app_setting(db, "qassob_group_auto_read", "off" if cur_on else "on")
-    text, q_on = await _render_groups_status_with_prefs()
+    text, q_on, n_on = await _render_groups_status_with_prefs()
     username = await get_bot_username(cb.bot)
     await _safe_edit(
         cb.message,
         text,
-        reply_markup=groups_config_kb(username, qassob_auto_read=q_on),
+        reply_markup=groups_config_kb(
+            username, qassob_auto_read=q_on, norin_auto_read=n_on
+        ),
     )
     await cb.answer(
         "🟢 Qassob guruhdan o'qish yoqildi!"
         if q_on
         else "🔴 Qassob guruhdan o'qish o'chirildi!"
+    )
+
+
+@router.callback_query(F.data == "grp:toggle_norin")
+async def cb_toggle_norin_group_read(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        cur = await get_app_setting(db, "norin_group_auto_read", "on")
+        cur_on = (cur or "on").strip().lower() != "off"
+        await set_app_setting(db, "norin_group_auto_read", "off" if cur_on else "on")
+    text, q_on, n_on = await _render_groups_status_with_prefs()
+    username = await get_bot_username(cb.bot)
+    await _safe_edit(
+        cb.message,
+        text,
+        reply_markup=groups_config_kb(
+            username, qassob_auto_read=q_on, norin_auto_read=n_on
+        ),
+    )
+    await cb.answer(
+        "🟢 Norin guruhdan o'qish yoqildi!"
+        if n_on
+        else "🔴 Norin guruhdan o'qish o'chirildi!"
     )
 
 

@@ -71,6 +71,7 @@ from api.schemas import (
     NakladnoyOut,
     NakladnoyUpdateRequest,
     NasiyaCreateRequest,
+    NorinPricesUpdateRequest,
     PaymentMethodRequest,
     PrixodTextCreateRequest,
     RoundModeUpdateRequest,
@@ -381,6 +382,7 @@ _GROUP_ROLES: tuple[tuple[str, str], ...] = (
     ("prixod", "👑 Prixod (ITOG) guruhi"),
     ("kassa", "💰 Kassa / Rahbariyat guruhi"),
     ("qassob", "🥩 Qassoblar guruhi"),
+    ("norin", "🍜 Norin guruhi"),
 )
 _GROUP_ROLE_TITLES = dict(_GROUP_ROLES)
 
@@ -2742,6 +2744,10 @@ def create_api_app() -> FastAPI:
             ar_time = await get_app_setting(db, "auto_report_time", "23:00")
             round_mode = await get_app_setting(db, "round_mode", "floor_1000")
             qassob_auto = await get_app_setting(db, "qassob_group_auto_read", "on")
+            norin_auto = await get_app_setting(db, "norin_group_auto_read", "on")
+            from services.norin_prixod import get_norin_cost_prices
+
+            norin_ot_cost, norin_mol_cost = await get_norin_cost_prices(db)
             ai_stats = await get_ai_usage_stats(db)
             db_roles = await list_user_roles(db)
 
@@ -2795,6 +2801,9 @@ def create_api_app() -> FastAPI:
                 "auto_report_time": ar_time or "23:00",
                 "round_mode": round_mode or "floor_1000",
                 "qassob_group_auto_read": (qassob_auto or "on").strip().lower() != "off",
+                "norin_group_auto_read": (norin_auto or "on").strip().lower() != "off",
+                "norin_ot_cost": norin_ot_cost,
+                "norin_mol_cost": norin_mol_cost,
             },
             "ai_stats": ai_stats,
             "users": users,
@@ -2914,6 +2923,19 @@ def create_api_app() -> FastAPI:
                     "qassob_group_auto_read",
                     "on" if payload.qassob_group_auto_read else "off",
                 )
+            if payload.norin_group_auto_read is not None:
+                await set_app_setting(
+                    db,
+                    "norin_group_auto_read",
+                    "on" if payload.norin_group_auto_read else "off",
+                )
+            if payload.norin_ot_cost is not None or payload.norin_mol_cost is not None:
+                from services.norin_prixod import set_norin_cost_price
+
+                if payload.norin_ot_cost is not None:
+                    await set_norin_cost_price(db, "ot", payload.norin_ot_cost)
+                if payload.norin_mol_cost is not None:
+                    await set_norin_cost_price(db, "mol", payload.norin_mol_cost)
         return {"ok": True, "message": "✅ Bot sozlamalari saqlandi"}
 
     @app.post("/qassob/ocr")
@@ -2996,6 +3018,137 @@ def create_api_app() -> FastAPI:
                     "sources": it.sources,
                 }
                 for it in result.items
+            ],
+        }
+
+    @app.get("/norin/prices")
+    async def get_norin_prices_endpoint(
+        user: AuthenticatedUser = Depends(get_current_user),
+    ) -> dict:
+        from services.norin_prixod import get_norin_cost_prices
+
+        async with async_session_maker() as db:
+            ot_cost, mol_cost = await get_norin_cost_prices(db)
+        return {"ot_cost": ot_cost, "mol_cost": mol_cost}
+
+    @app.post("/norin/prices")
+    async def update_norin_prices_endpoint(
+        payload: NorinPricesUpdateRequest,
+        user: AuthenticatedUser = Depends(get_current_user),
+    ) -> dict:
+        _require_admin_user(user)
+        from services.norin_prixod import get_norin_cost_prices, set_norin_cost_price
+
+        async with async_session_maker() as db:
+            if payload.ot_cost is not None:
+                await set_norin_cost_price(db, "ot", payload.ot_cost)
+            if payload.mol_cost is not None:
+                await set_norin_cost_price(db, "mol", payload.mol_cost)
+            ot_cost, mol_cost = await get_norin_cost_prices(db)
+        return {
+            "ok": True,
+            "ot_cost": ot_cost,
+            "mol_cost": mol_cost,
+            "message": "✅ Norin kelish narxlari saqlandi",
+        }
+
+    @app.post("/norin/ocr")
+    async def norin_ocr_endpoint(
+        photos: list[UploadFile] = File(...),
+        send_to_telegram: bool = Query(default=True),
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> dict:
+        from services.norin_prixod import (
+            build_norin_prixod_excel,
+            build_norin_result,
+            extract_norin_stickers_from_image,
+            format_norin_written_report,
+            get_norin_cost_prices,
+        )
+
+        if not photos:
+            raise HTTPException(status_code=400, detail="Kamida 1 ta rasm yuklang")
+
+        all_stickers = []
+        all_warnings = []
+        for ph in photos[:12]:
+            raw = await ph.read()
+            if not raw:
+                continue
+            if len(raw) > 16 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="Rasm hajmi 16 MB dan oshmasligi kerak")
+            ok, st_list, warns = await extract_norin_stickers_from_image(raw)
+            if ok and st_list:
+                all_stickers.extend(st_list)
+                all_warnings.extend(warns)
+
+        if not all_stickers:
+            raise HTTPException(
+                status_code=422,
+                detail="Rasmlarda Norin tarozi cheki (PLU 77 / PLU 78) aniqlanmadi",
+            )
+
+        async with async_session_maker() as db:
+            ot_cost, mol_cost = await get_norin_cost_prices(db)
+
+        result = build_norin_result(
+            all_stickers,
+            ot_cost_per_kg=ot_cost,
+            mol_cost_per_kg=mol_cost,
+            warnings=all_warnings,
+        )
+        written_plain = format_norin_written_report(result, html_mode=False)
+        written_html = format_norin_written_report(result, html_mode=True)
+        xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, result)
+        fname = f"Norin_Prixod_{result.report_date}.xlsx"
+
+        sent_tg = False
+        if send_to_telegram:
+            bot = get_bot()
+            if bot is not None and user.user_id:
+                try:
+                    await bot.send_message(user.user_id, written_html, parse_mode="HTML")
+                    await bot.send_document(
+                        user.user_id,
+                        BufferedInputFile(xlsx_bytes, filename=fname),
+                        caption=(
+                            f"📥 <b>{fname}</b>\n"
+                            f"🍜 {result.total_stickers} ta chek • <b>{result.total_kg:.3f} kg</b> • "
+                            f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
+                        ),
+                        parse_mode="HTML",
+                    )
+                    sent_tg = True
+                except Exception as exc:
+                    logger.warning("Failed sending Norin Excel to Telegram user %s: %s", user.user_id, exc)
+
+        return {
+            "ok": True,
+            "report_date": result.report_date,
+            "dates_included": result.dates_included,
+            "filename": fname,
+            "written_text": written_plain,
+            "total_stickers": result.total_stickers,
+            "total_kg": result.total_kg,
+            "total_cost_sum": result.total_cost_sum,
+            "total_sale_sum": result.total_sale_sum,
+            "ot_cost_per_kg": result.ot_cost_per_kg,
+            "mol_cost_per_kg": result.mol_cost_per_kg,
+            "warnings": result.warnings,
+            "sent_to_telegram": sent_tg,
+            "rows": [
+                {
+                    "kind": r.kind,
+                    "plu": r.plu,
+                    "sku": r.sku,
+                    "name": r.name,
+                    "sticker_count": r.sticker_count,
+                    "total_kg": r.total_kg,
+                    "unit_cost": r.unit_cost,
+                    "cost_sum": r.cost_sum,
+                    "weights": r.weights,
+                }
+                for r in result.rows
             ],
         }
 

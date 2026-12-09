@@ -1741,6 +1741,9 @@ class HisobchiApiClient {
     bool? autoReportEnabled,
     String? autoReportTime,
     bool? qassobGroupAutoRead,
+    bool? norinGroupAutoRead,
+    double? norinOtCost,
+    double? norinMolCost,
   }) async {
     final res = await _http
         .post(
@@ -1754,11 +1757,62 @@ class HisobchiApiClient {
             if (autoReportTime != null) 'auto_report_time': autoReportTime,
             if (qassobGroupAutoRead != null)
               'qassob_group_auto_read': qassobGroupAutoRead,
+            if (norinGroupAutoRead != null)
+              'norin_group_auto_read': norinGroupAutoRead,
+            if (norinOtCost != null) 'norin_ot_cost': norinOtCost,
+            if (norinMolCost != null) 'norin_mol_cost': norinMolCost,
           }),
         )
         .timeout(const Duration(seconds: 12));
     final data = _decodeJson(res);
     return (data['message'] ?? '✅ Saqlandi').toString();
+  }
+
+  Future<Map<String, dynamic>> getNorinPrices() async {
+    final res = await _http
+        .get(_uri('/norin/prices'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    return _decodeJson(res);
+  }
+
+  Future<Map<String, dynamic>> updateNorinPrices({
+    double? otCost,
+    double? molCost,
+  }) async {
+    final res = await _http
+        .post(
+          _uri('/norin/prices'),
+          headers: _headers(),
+          body: jsonEncode({
+            if (otCost != null) 'ot_cost': otCost,
+            if (molCost != null) 'mol_cost': molCost,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    return _decodeJson(res);
+  }
+
+  Future<Map<String, dynamic>> analyzeNorinPhotos({
+    required List<({Uint8List bytes, String filename})> photos,
+    bool sendToTelegram = true,
+  }) async {
+    final req = http.MultipartRequest(
+      'POST',
+      _uri('/norin/ocr?send_to_telegram=$sendToTelegram'),
+    );
+    if (accessToken != null) {
+      req.headers['Authorization'] = 'Bearer $accessToken';
+    }
+    for (final ph in photos) {
+      req.files.add(
+        http.MultipartFile.fromBytes('photos', ph.bytes, filename: ph.filename),
+      );
+    }
+    final streamed = await _http
+        .send(req)
+        .timeout(const Duration(seconds: 60));
+    final res = await http.Response.fromStream(streamed);
+    return _decodeJson(res);
   }
 
   Future<Map<String, dynamic>> analyzeQassobPhoto({

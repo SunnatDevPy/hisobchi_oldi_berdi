@@ -105,6 +105,7 @@ def more_menu_kb(role: str = ROLE_ADMIN, show_webapp: bool = False) -> InlineKey
         )
         rows.append(
             [
+                InlineKeyboardButton(text="🍜 Norin Prixod", callback_data="more:norin"),
                 InlineKeyboardButton(text="📥 Excel hisobotlar", callback_data="export:menu"),
             ]
         )
@@ -1000,12 +1001,18 @@ def build_add_to_group_url(bot_username: str, role: str) -> str:
 def groups_config_kb(
     bot_username: str = "hisobchi_my_own_bot",
     qassob_auto_read: bool = True,
+    norin_auto_read: bool = True,
 ) -> InlineKeyboardMarkup:
     """Group binding menu with 1-click Telegram Admin Picker + manual ID fallback."""
     qassob_toggle_lbl = (
         "🥩 Qassob guruhdan o'qish: 🟢 YOQILGAN"
         if qassob_auto_read
         else "🥩 Qassob guruhdan o'qish: 🔴 O'CHIQ"
+    )
+    norin_toggle_lbl = (
+        "🍜 Norin guruhdan o'qish: 🟢 YOQILGAN"
+        if norin_auto_read
+        else "🍜 Norin guruhdan o'qish: 🔴 O'CHIQ"
     )
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -1034,17 +1041,30 @@ def groups_config_kb(
                 )
             ],
             [
-                InlineKeyboardButton(text="🆔 Nakladnoy", callback_data="grp:set_id:nakladnoy"),
-                InlineKeyboardButton(text="🆔 Prixod", callback_data="grp:set_id:prixod"),
+                InlineKeyboardButton(
+                    text="➕ 🍜 Norin guruhiga qo'shish (Admin)",
+                    url=build_add_to_group_url(bot_username, "norin"),
+                )
             ],
             [
+                InlineKeyboardButton(text="🆔 Nakladnoy", callback_data="grp:set_id:nakladnoy"),
+                InlineKeyboardButton(text="🆔 Prixod", callback_data="grp:set_id:prixod"),
                 InlineKeyboardButton(text="🆔 Kassa", callback_data="grp:set_id:kassa"),
+            ],
+            [
                 InlineKeyboardButton(text="🆔 Qassob", callback_data="grp:set_id:qassob"),
+                InlineKeyboardButton(text="🆔 Norin", callback_data="grp:set_id:norin"),
             ],
             [
                 InlineKeyboardButton(
                     text=qassob_toggle_lbl,
                     callback_data="grp:toggle_qassob",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=norin_toggle_lbl,
+                    callback_data="grp:toggle_norin",
                 )
             ],
             [
@@ -1086,6 +1106,12 @@ def quick_bind_group_kb(chat_id: int) -> InlineKeyboardMarkup:
                     callback_data=f"grp:qbind:qassob:{chat_id}",
                 )
             ],
+            [
+                InlineKeyboardButton(
+                    text="🍜 Norin guruhi",
+                    callback_data=f"grp:qbind:norin:{chat_id}",
+                )
+            ],
         ]
     )
 
@@ -1115,6 +1141,61 @@ def qassob_home_kb(
                 ]
             )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def norin_home_kb(
+    is_admin: bool,
+    group_bound: bool,
+    auto_read_on: bool,
+    ot_cost: float,
+    mol_cost: float,
+    bot_username: str = "hisobchi_my_own_bot",
+) -> InlineKeyboardMarkup:
+    """Inline controls on the 🍜 Norin Prixod prompt screen (price edit + group toggle)."""
+    rows: list[list[InlineKeyboardButton]] = []
+    if is_admin:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"✏️ Ot tani ({format_uzs(ot_cost)})",
+                    callback_data="norin:edit_cost:ot",
+                ),
+                InlineKeyboardButton(
+                    text=f"✏️ Mol tani ({format_uzs(mol_cost)})",
+                    callback_data="norin:edit_cost:mol",
+                ),
+            ]
+        )
+        toggle_lbl = (
+            "🟢 Norin guruhdan o'qish: YOQILGAN"
+            if auto_read_on
+            else "🔴 Norin guruhdan o'qish: O'CHIQ"
+        )
+        rows.append([InlineKeyboardButton(text=toggle_lbl, callback_data="norin:toggle_auto")])
+        if not group_bound:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="➕ 🍜 Norin guruhiga ulash (Admin)",
+                        url=build_add_to_group_url(bot_username, "norin"),
+                    )
+                ]
+            )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def norin_result_kb(chat_id: int, report_date: str) -> InlineKeyboardMarkup:
+    """Optional day reset button attached under a Norin summary."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"🗑 {report_date} yig'indisini tozalash",
+                    callback_data=f"norin:clear_day:{chat_id}:{report_date}",
+                )
+            ]
+        ]
+    )
 
 
 def suppliers_list_kb(suppliers: Sequence[SupplierConfig]) -> InlineKeyboardMarkup:

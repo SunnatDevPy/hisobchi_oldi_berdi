@@ -3099,6 +3099,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
     );
   }
 
+  Future<void> _openNorinPrixodSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => NorinPrixodSheet(
+        api: widget.api,
+        showSnack: _showSnack,
+      ),
+    );
+  }
+
   Future<void> _openYesposProductsSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -4588,6 +4600,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
       onOpenLiveSverka: _openLiveSverkaSheet,
       onOpenPrixod: _openPrixodSheet,
       onOpenQassobPrixod: widget.api.canWrite ? _openQassobPrixodSheet : null,
+      onOpenNorinPrixod: widget.api.canWrite ? _openNorinPrixodSheet : null,
       onOpenYesposProducts: _openYesposProductsSheet,
     );
   }
@@ -4603,6 +4616,7 @@ class _SmenaAndReportsView extends StatefulWidget {
   final VoidCallback onOpenLiveSverka;
   final VoidCallback onOpenPrixod;
   final VoidCallback? onOpenQassobPrixod;
+  final VoidCallback? onOpenNorinPrixod;
   final VoidCallback? onOpenYesposProducts;
 
   const _SmenaAndReportsView({
@@ -4615,6 +4629,7 @@ class _SmenaAndReportsView extends StatefulWidget {
     required this.onOpenLiveSverka,
     required this.onOpenPrixod,
     this.onOpenQassobPrixod,
+    this.onOpenNorinPrixod,
     this.onOpenYesposProducts,
   });
 
@@ -5472,6 +5487,14 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
                     onPressed: widget.onOpenQassobPrixod,
                     icon: const Icon(Icons.table_chart_rounded),
                     label: const Text('Qassob Prixod (Rasm → Excel)'),
+                  ),
+                ],
+                if (widget.onOpenNorinPrixod != null) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: widget.onOpenNorinPrixod,
+                    icon: const Icon(Icons.qr_code_2_rounded),
+                    label: const Text('Norin Prixod (Chek → Excel)'),
                   ),
                 ],
                 if (widget.onOpenYesposProducts != null) ...[
@@ -14172,6 +14195,7 @@ class _TelegramGroupsAndBotSettingsSheetState
     final arEnabled = prefs['auto_report_enabled'] == true;
     final arTime = (prefs['auto_report_time'] ?? '23:00').toString();
     final qassobAuto = prefs['qassob_group_auto_read'] != false;
+    final norinAuto = prefs['norin_group_auto_read'] != false;
     final calls = (aiStats['calls'] as num?)?.toInt() ?? 0;
     final monthTokens = (aiStats['month_tokens'] as num?)?.toInt() ?? 0;
 
@@ -14252,6 +14276,23 @@ class _TelegramGroupsAndBotSettingsSheetState
                   ? null
                   : (v) => _runAction(
                         () => widget.api.updateBotPrefs(qassobGroupAutoRead: v),
+                      ),
+            ),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                "🍜 Norin guruhidan chekni avto-o'qish",
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                "Norin tarozi cheklarini (PLU 77/78) kelish tanida hisoblaydi",
+                style: TextStyle(fontSize: 12),
+              ),
+              value: norinAuto,
+              onChanged: _busy
+                  ? null
+                  : (v) => _runAction(
+                        () => widget.api.updateBotPrefs(norinGroupAutoRead: v),
                       ),
             ),
             if (arEnabled) ...[
@@ -16958,6 +16999,415 @@ class _QassobPrixodSheetState extends State<QassobPrixodSheet> {
                                     style: const TextStyle(
                                       fontSize: 12.2,
                                       fontWeight: FontWeight.w800,
+                                      fontFeatures: AppTokens.tabularNums,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+class NorinPrixodSheet extends StatefulWidget {
+  final HisobchiApiClient api;
+  final void Function(String, {bool isError}) showSnack;
+
+  const NorinPrixodSheet({
+    super.key,
+    required this.api,
+    required this.showSnack,
+  });
+
+  @override
+  State<NorinPrixodSheet> createState() => _NorinPrixodSheetState();
+}
+
+class _NorinPrixodSheetState extends State<NorinPrixodSheet> {
+  final ImagePicker _picker = ImagePicker();
+  final TextEditingController _otCtrl = TextEditingController(text: '110 000');
+  final TextEditingController _molCtrl = TextEditingController(text: '125 000');
+  bool _busy = false;
+  bool _savingPrices = false;
+  bool _sendToTelegram = true;
+  Map<String, dynamic>? _result;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPrices();
+  }
+
+  @override
+  void dispose() {
+    _otCtrl.dispose();
+    _molCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadPrices() async {
+    try {
+      final p = await widget.api.getNorinPrices();
+      if (!mounted) return;
+      final ot = (p['ot_cost'] as num?)?.round() ?? 110000;
+      final mol = (p['mol_cost'] as num?)?.round() ?? 125000;
+      setState(() {
+        _otCtrl.text = UzsAmountInputFormatter.formatDigits('$ot');
+        _molCtrl.text = UzsAmountInputFormatter.formatDigits('$mol');
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _savePrices() async {
+    final ot = parseUzsInput(_otCtrl.text);
+    final mol = parseUzsInput(_molCtrl.text);
+    if (ot == null || ot <= 0 || mol == null || mol <= 0) {
+      widget.showSnack("Kelish narxlarini to'g'ri kiriting", isError: true);
+      return;
+    }
+    setState(() => _savingPrices = true);
+    try {
+      await widget.api.updateNorinPrices(otCost: ot, molCost: mol);
+      if (mounted) {
+        widget.showSnack('✅ Norin kelish narxlari saqlandi!');
+      }
+    } catch (e) {
+      if (mounted) widget.showSnack(e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _savingPrices = false);
+    }
+  }
+
+  Future<void> _pickAndAnalyze({required bool multiGallery}) async {
+    try {
+      final List<XFile> picked;
+      if (multiGallery) {
+        picked = await _picker.pickMultiImage(
+          maxWidth: 2000,
+          maxHeight: 2000,
+          imageQuality: 92,
+        );
+      } else {
+        final one = await _picker.pickImage(
+          source: ImageSource.camera,
+          maxWidth: 2000,
+          maxHeight: 2000,
+          imageQuality: 92,
+        );
+        picked = one != null ? [one] : [];
+      }
+      if (picked.isEmpty) return;
+
+      final files = <({Uint8List bytes, String filename})>[];
+      for (final f in picked) {
+        final b = await f.readAsBytes();
+        files.add((
+          bytes: b,
+          filename: f.name.isNotEmpty ? f.name : 'norin.jpg',
+        ));
+      }
+      if (!mounted) return;
+      setState(() => _busy = true);
+      final data = await widget.api.analyzeNorinPhotos(
+        photos: files,
+        sendToTelegram: _sendToTelegram,
+      );
+      if (!mounted) return;
+      setState(() => _result = data);
+      final sentTg = data['sent_to_telegram'] == true;
+      widget.showSnack(
+        sentTg
+            ? "✅ Cheklar o'qildi va Excel Telegram botga yuborildi!"
+            : "✅ Cheklar o'qildi!",
+      );
+    } catch (e) {
+      if (mounted) widget.showSnack(e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = ((_result?['rows'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    final writtenText = (_result?['written_text'] ?? '').toString();
+    final warnings = ((_result?['warnings'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final totalStickers = (_result?['total_stickers'] as num?)?.toInt() ?? 0;
+    final totalKg = (_result?['total_kg'] as num?)?.toDouble() ?? 0.0;
+    final totalCost = (_result?['total_cost_sum'] as num?)?.toDouble() ?? 0.0;
+
+    return SafeArea(
+      top: false,
+      maintainBottomViewPadding: true,
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 18,
+          right: 18,
+          top: 14,
+          bottom: sheetBottomPadding(context),
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: sheetMaxHeight(context, fraction: 0.90),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.qr_code_2_rounded, color: AppTokens.brand),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '🍜 Norin Prixod (Chek → Excel)',
+                        style: TextStyle(
+                            fontSize: 17.5, fontWeight: FontWeight.w900),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                Text(
+                  "PLU 77 (Ot) va PLU 78 (Mol) tarozi cheklarini (yoki daftarga yopishtirilgan rasmni) yuklang. Chekdagi sotuv summasi emas, faqat vazn × kelish tani hisoblanadi.",
+                  style: TextStyle(
+                    fontSize: 12.2,
+                    color: textSecondaryOf(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text(
+                          "Kelish tani (so'm / kg)",
+                          style: TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w900),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _otCtrl,
+                                enabled: widget.api.isAdmin && !_savingPrices,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: [UzsAmountInputFormatter()],
+                                decoration: const InputDecoration(
+                                  labelText: 'Ot norin (PLU 77)',
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: TextField(
+                                controller: _molCtrl,
+                                enabled: widget.api.isAdmin && !_savingPrices,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: [UzsAmountInputFormatter()],
+                                decoration: const InputDecoration(
+                                  labelText: 'Mol norin (PLU 78)',
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (widget.api.isAdmin) ...[
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: FilledButton.tonalIcon(
+                              onPressed: _savingPrices ? null : _savePrices,
+                              icon: const Icon(Icons.save_rounded, size: 16),
+                              label: Text(
+                                _savingPrices
+                                    ? 'Saqlanmoqda...'
+                                    : 'Tanini saqlash',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text(
+                    "Tayyor Excel (.xlsx) ni Telegram'imga yuborish",
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  value: _sendToTelegram,
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() => _sendToTelegram = v),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _pickAndAnalyze(multiGallery: true),
+                        icon: _busy
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.photo_library_rounded),
+                        label: Text(
+                          _busy ? "O'qilmoqda..." : 'Galereya (1+ rasm)',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => _pickAndAnalyze(multiGallery: false),
+                        icon: const Icon(Icons.camera_alt_rounded),
+                        label: const Text('Kamera'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_result != null) ...[
+                  const SizedBox(height: 14),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  "Sana: ${_result!['report_date']} • $totalStickers ta chek",
+                                  style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w900),
+                                ),
+                              ),
+                              TextButton.icon(
+                                onPressed: () {
+                                  Clipboard.setData(
+                                      ClipboardData(text: writtenText));
+                                  widget.showSnack(
+                                      "📋 Yozma hisobot nusxalandi!");
+                                },
+                                icon: const Icon(Icons.copy_rounded, size: 16),
+                                label: const Text('Nusxa'),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            "Jami: ${totalKg.toStringAsFixed(3)} kg  •  Kelish summasi: ${formatUzs(totalCost, withCurrency: true)}",
+                            style: const TextStyle(
+                              fontSize: 12.8,
+                              fontWeight: FontWeight.w900,
+                              color: AppTokens.brand,
+                              fontFeatures: AppTokens.tabularNums,
+                            ),
+                          ),
+                          if (warnings.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            for (final w in warnings)
+                              Text(
+                                '⚠️ $w',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTokens.debtAmber,
+                                ),
+                              ),
+                          ],
+                          const Divider(height: 18),
+                          for (final r in rows)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: AppTokens.brand
+                                              .withValues(alpha: 0.14),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          "PLU ${r['plu']} • ${r['sku']}",
+                                          style: const TextStyle(
+                                            fontSize: 10.8,
+                                            fontWeight: FontWeight.w900,
+                                            fontFeatures: AppTokens.tabularNums,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          "${r['name']} (${r['sticker_count']} ta)",
+                                          style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w800),
+                                        ),
+                                      ),
+                                      Text(
+                                        formatUzs((r['cost_sum'] as num?)
+                                                ?.toDouble() ??
+                                            0),
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w900,
+                                          fontFeatures: AppTokens.tabularNums,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    "Vaznlar: ${((r['weights'] as List?) ?? const []).join(' + ')} = ${r['total_kg']} kg × ${formatUzs((r['unit_cost'] as num?)?.toDouble() ?? 0)}",
+                                    style: TextStyle(
+                                      fontSize: 11.2,
+                                      color: textSecondaryOf(context),
+                                      fontWeight: FontWeight.w600,
                                       fontFeatures: AppTokens.tabularNums,
                                     ),
                                   ),
