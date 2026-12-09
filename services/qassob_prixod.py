@@ -807,7 +807,7 @@ def build_qassob_prixod_excel(
     recipient: str = "IFTIQOR 80",
     supplier: str = "QASSOB",
 ) -> bytes:
-    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | O'lchovBirlik | Barcode | Narxi | KelishNarxi | Soni)."""
+    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | SKU | O'lchovBirlik | Barcode(empty) | Narxi | KelishNarxi | Soni | Category)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -817,46 +817,55 @@ def build_qassob_prixod_excel(
 
     ws_widths = {
         "A": 30,
-        "B": 15,
-        "C": 14,
-        "D": 12,
-        "E": 13,
-        "F": 10,
+        "B": 10,
+        "C": 15,
+        "D": 14,
+        "E": 12,
+        "F": 13,
+        "G": 10,
+        "H": 22,
     }
     for col_letter, width in ws_widths.items():
         ws.column_dimensions[col_letter].width = width
 
     import_headers = [
         "Nomi",
+        "SKU",
         "O'lchovBirlik",
         "Barcode",
         "Narxi",
         "KelishNarxi",
         "Soni",
+        "Category",
     ]
     for col_i, h_text in enumerate(import_headers, start=1):
-        cell = ws.cell(1, col_i, h_text)
-        cell.font = font_hdr
+        ws.cell(1, col_i, h_text).font = font_hdr
 
     for row_idx, it in enumerate(result.items, start=2):
         unit_val = "Kg" if (it.unit or "").strip().lower() in ("kg", "кг", "") else it.unit.strip()
         ws.cell(row_idx, 1, it.name.strip()).font = font_cell
-        ws.cell(row_idx, 2, unit_val).font = font_cell
 
-        c_code = ws.cell(row_idx, 3, _barcode_cell_value(it.sku))
-        c_code.font = font_cell
-        c_code.number_format = "0"
+        c_sku = ws.cell(row_idx, 2, _barcode_cell_value(it.sku))
+        c_sku.font = font_cell
+        c_sku.number_format = "0"
 
-        c_price = ws.cell(row_idx, 4, _num_or_int(it.sale_price))
+        ws.cell(row_idx, 3, unit_val).font = font_cell
+
+        # Column D (Barcode) intentionally left blank as required
+        ws.cell(row_idx, 4, None).font = font_cell
+
+        c_price = ws.cell(row_idx, 5, _num_or_int(it.sale_price))
         c_price.font = font_cell
         c_price.number_format = "0"
 
-        c_cost = ws.cell(row_idx, 5, _num_or_int(it.unit_cost))
+        c_cost = ws.cell(row_idx, 6, _num_or_int(it.unit_cost))
         c_cost.font = font_cell
         c_cost.number_format = "0"
 
-        c_qty = ws.cell(row_idx, 6, _num_or_int(it.qty_kg))
+        c_qty = ws.cell(row_idx, 7, _num_or_int(it.qty_kg))
         c_qty.font = font_cell
+
+        ws.cell(row_idx, 8, it.category_name.strip()).font = font_cell
 
     buf = io.BytesIO()
     wb.save(buf)

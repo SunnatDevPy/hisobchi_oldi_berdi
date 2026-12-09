@@ -544,7 +544,7 @@ def build_norin_prixod_excel(
     recipient: str = "IFTIQOR 80",
     supplier: str = "ASADBEK (норин)",
 ) -> bytes:
-    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | O'lchovBirlik | Barcode | Narxi | KelishNarxi | Soni)."""
+    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | SKU | O'lchovBirlik | Barcode(empty) | Narxi | KelishNarxi | Soni | Category)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
@@ -554,43 +554,53 @@ def build_norin_prixod_excel(
 
     for col_l, w in {
         "A": 26,
-        "B": 15,
-        "C": 14,
-        "D": 12,
-        "E": 13,
-        "F": 10,
+        "B": 10,
+        "C": 15,
+        "D": 14,
+        "E": 12,
+        "F": 13,
+        "G": 10,
+        "H": 24,
     }.items():
         ws.column_dimensions[col_l].width = w
 
     import_headers = [
         "Nomi",
+        "SKU",
         "O'lchovBirlik",
         "Barcode",
         "Narxi",
         "KelishNarxi",
         "Soni",
+        "Category",
     ]
     for col_i, h_text in enumerate(import_headers, start=1):
         ws.cell(1, col_i, h_text).font = font_hdr
 
     for row_idx, r in enumerate(result.rows, start=2):
         ws.cell(row_idx, 1, r.name.strip()).font = font_cell
-        ws.cell(row_idx, 2, "Kg").font = font_cell
 
-        c_code = ws.cell(row_idx, 3, _barcode_cell_value(r.sku))
-        c_code.font = font_cell
-        c_code.number_format = "0"
+        c_sku = ws.cell(row_idx, 2, _barcode_cell_value(r.sku))
+        c_sku.font = font_cell
+        c_sku.number_format = "0"
 
-        c_price = ws.cell(row_idx, 4, _num_or_int(r.sale_price))
+        ws.cell(row_idx, 3, "Kg").font = font_cell
+
+        # Column D (Barcode) intentionally left blank as required
+        ws.cell(row_idx, 4, None).font = font_cell
+
+        c_price = ws.cell(row_idx, 5, _num_or_int(r.sale_price))
         c_price.font = font_cell
         c_price.number_format = "0"
 
-        c_cost = ws.cell(row_idx, 5, _num_or_int(r.unit_cost))
+        c_cost = ws.cell(row_idx, 6, _num_or_int(r.unit_cost))
         c_cost.font = font_cell
         c_cost.number_format = "0"
 
-        c_qty = ws.cell(row_idx, 6, _num_or_int(r.total_kg))
+        c_qty = ws.cell(row_idx, 7, _num_or_int(r.total_kg))
         c_qty.font = font_cell
+
+        ws.cell(row_idx, 8, "Somsa Tayyor mahsulot").font = font_cell
 
     buf = io.BytesIO()
     wb.save(buf)

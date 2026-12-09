@@ -5304,20 +5304,24 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
     assert wb.sheetnames == ["Sheet1"]
     ws = wb["Sheet1"]
-    assert [ws.cell(1, c).value for c in range(1, 7)] == [
+    assert [ws.cell(1, c).value for c in range(1, 9)] == [
         "Nomi",
+        "SKU",
         "O'lchovBirlik",
         "Barcode",
         "Narxi",
         "KelishNarxi",
         "Soni",
+        "Category",
     ]
-    assert ws.max_column == 6
+    assert ws.max_column == 8
     assert ws.max_row == 22  # 1 header + 21 consolidated SKUs
-    assert ws["B2"].value == "Kg"
-    sheet_qty_sum = round(sum(float(ws.cell(r, 6).value) for r in range(2, 23)), 3)
-    sheet_cost_sum = round(sum(float(ws.cell(r, 5).value) * float(ws.cell(r, 6).value) for r in range(2, 23)), 2)
-    sheet_sale_sum = round(sum(float(ws.cell(r, 4).value) * float(ws.cell(r, 6).value) for r in range(2, 23)), 2)
+    assert ws["C2"].value == "Kg"
+    assert ws["D2"].value is None  # Barcode intentionally left blank
+    assert ws["H2"].value in ("Xom mol go'sht", "Xom qo'y go'sht")
+    sheet_qty_sum = round(sum(float(ws.cell(r, 7).value) for r in range(2, 23)), 3)
+    sheet_cost_sum = round(sum(float(ws.cell(r, 6).value) * float(ws.cell(r, 7).value) for r in range(2, 23)), 2)
+    sheet_sale_sum = round(sum(float(ws.cell(r, 5).value) * float(ws.cell(r, 7).value) for r in range(2, 23)), 2)
     assert sheet_qty_sum == 239.0
     assert sheet_cost_sum == 38_689_700.0
     assert sheet_sale_sum == 39_872_200.0
@@ -5436,21 +5440,25 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
     assert wb.sheetnames == ["Sheet1"]
     ws_n = wb["Sheet1"]
-    assert [ws_n.cell(1, c).value for c in range(1, 7)] == [
+    assert [ws_n.cell(1, c).value for c in range(1, 9)] == [
         "Nomi",
+        "SKU",
         "O'lchovBirlik",
         "Barcode",
         "Narxi",
         "KelishNarxi",
         "Soni",
+        "Category",
     ]
-    assert ws_n.max_column == 6 and ws_n.max_row == 2
+    assert ws_n.max_column == 8 and ws_n.max_row == 2
     assert ws_n["A2"].value == "Norin ot go'shti"
-    assert ws_n["B2"].value == "Kg"
-    assert ws_n["C2"].value == 10783
-    assert ws_n["D2"].value == 125000
-    assert ws_n["E2"].value == 110000
-    assert ws_n["F2"].value == 21.86
+    assert ws_n["B2"].value == 10783
+    assert ws_n["C2"].value == "Kg"
+    assert ws_n["D2"].value is None
+    assert ws_n["E2"].value == 125000
+    assert ws_n["F2"].value == 110000
+    assert ws_n["G2"].value == 21.86
+    assert ws_n["H2"].value == "Somsa Tayyor mahsulot"
 
     # 2. Verify DB editable costs, daily multi-photo accumulation, duplicate photo dedup, and group ON/OFF toggle
     async def scenario():
@@ -5676,20 +5684,24 @@ def test_ombor_prixod_exact_nak953_mapping_excel_and_group_toggle(tmp_path, monk
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
     assert wb.sheetnames == ["Sheet1"]
     ws = wb["Sheet1"]
-    assert [ws.cell(1, c).value for c in range(1, 7)] == [
+    assert [ws.cell(1, c).value for c in range(1, 9)] == [
         "Nomi",
+        "SKU",
         "O'lchovBirlik",
         "Barcode",
         "Narxi",
         "KelishNarxi",
         "Soni",
+        "Category",
     ]
-    assert ws.max_column == 6 and ws.max_row == 30  # 1 header + 29 items
-    holodes_row = [r for r in range(2, 31) if ws.cell(r, 3).value == 10048][0]
-    assert ws.cell(holodes_row, 2).value == "Dona"
-    assert ws.cell(holodes_row, 4).value == 20000
-    assert ws.cell(holodes_row, 5).value == 15000
-    assert ws.cell(holodes_row, 6).value == 72
+    assert ws.max_column == 8 and ws.max_row == 30  # 1 header + 29 items
+    holodes_row = [r for r in range(2, 31) if ws.cell(r, 2).value == 10048][0]
+    assert ws.cell(holodes_row, 3).value == "Dona"
+    assert ws.cell(holodes_row, 4).value is None  # Barcode intentionally blank
+    assert ws.cell(holodes_row, 5).value == 20000
+    assert ws.cell(holodes_row, 6).value == 15000
+    assert ws.cell(holodes_row, 7).value == 72
+    assert ws.cell(holodes_row, 8).value == "Tushonka maxsulotlar"
 
     async def scenario():
         db_file = tmp_path / "ombor_test.db"
