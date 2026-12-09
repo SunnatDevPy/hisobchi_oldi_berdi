@@ -469,18 +469,9 @@ async def _process_norin_messages(
 
     if is_group:
         if text_on:
-            await anchor.reply(
-                written_html,
-                parse_mode="HTML",
-                reply_markup=norin_result_kb(anchor.chat.id, export_res.report_date),
-            )
+            await anchor.reply(written_html, parse_mode="HTML")
         if doc is not None:
-            await anchor.reply_document(
-                doc,
-                caption=caption,
-                parse_mode="HTML",
-                reply_markup=norin_result_kb(anchor.chat.id, export_res.report_date) if not text_on else None,
-            )
+            await anchor.reply_document(doc, caption=caption, parse_mode="HTML")
     else:
         if state is not None:
             await state.clear()
