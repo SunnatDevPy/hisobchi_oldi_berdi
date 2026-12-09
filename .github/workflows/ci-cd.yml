@@ -49,7 +49,7 @@ jobs:
           DATABASE_URL: "sqlite+aiosqlite:///./ci_test.db"
           API_PUBLIC_URL: ""
         run: |
-          pytest -q
+          python -m pytest -q
 
   deploy:
     name: Safe Production Deploy (Backup + Health + Rollback)
@@ -84,10 +84,12 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-          printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/deploy_key
+          printf '%s\n' "${DEPLOY_SSH_KEY}" | tr -d '\r' > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          PORT="${DEPLOY_PORT:-22}"
-          ssh-keyscan -p "${PORT}" -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts 2>/dev/null || true
+          HOST="$(printf '%s' "${DEPLOY_HOST}" | tr -d '\r\n' | xargs)"
+          PORT="$(printf '%s' "${DEPLOY_PORT:-22}" | tr -d '\r\n' | xargs)"
+          PORT="${PORT:-22}"
+          ssh-keyscan -p "${PORT}" -H "${HOST}" >> ~/.ssh/known_hosts 2>/dev/null || true
 
       - name: Run safe deploy & health-check on server
         if: steps.check_secrets.outputs.ready == 'true'
@@ -97,13 +99,17 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
         run: |
-          PORT="${DEPLOY_PORT:-22}"
+          HOST="$(printf '%s' "${DEPLOY_HOST}" | tr -d '\r\n' | xargs)"
+          USER_NAME="$(printf '%s' "${DEPLOY_USER}" | tr -d '\r\n' | xargs)"
+          REMOTE_PATH="$(printf '%s' "${DEPLOY_PATH}" | tr -d '\r\n' | xargs)"
+          PORT="$(printf '%s' "${DEPLOY_PORT:-22}" | tr -d '\r\n' | xargs)"
+          PORT="${PORT:-22}"
           ssh -i ~/.ssh/deploy_key -p "${PORT}" \
             -o StrictHostKeyChecking=accept-new \
             -o ServerAliveInterval=15 \
             -o ConnectTimeout=15 \
-            "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "cd '${DEPLOY_PATH}' && (git fetch origin main || (sleep 3 && git fetch origin main)) && git show origin/main:scripts/safe_deploy.sh | APP_DIR='${DEPLOY_PATH}' bash"
+            "${USER_NAME}@${HOST}" \
+            "cd '${REMOTE_PATH}' && (git fetch origin main || (sleep 3 && git fetch origin main)) && git show origin/main:scripts/safe_deploy.sh | APP_DIR='${REMOTE_PATH}' bash"
 
       - name: Clean up SSH key
         if: always()
