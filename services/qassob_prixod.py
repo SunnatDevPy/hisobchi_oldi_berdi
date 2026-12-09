@@ -807,35 +807,21 @@ def build_qassob_prixod_excel(
     recipient: str = "IFTIQOR 80",
     supplier: str = "QASSOB",
 ) -> bytes:
-    """Build YesPOS-import-ready .xlsx (Sheet1: Nomi/O'lchovBirlik/Barcode/Narxi/KelishNarxi/Soni) + Sheet2 breakdown."""
+    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | O'lchovBirlik | Barcode | Narxi | KelishNarxi | Soni)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
 
-    thin = Side(border_style="thin", color="BFBFBF")
-    med_dark = Side(border_style="thin", color="404040")
-    grid_border = Border(left=thin, right=thin, top=thin, bottom=thin)
-    hdr_border = Border(left=med_dark, right=med_dark, top=med_dark, bottom=med_dark)
+    font_hdr = Font(name="Calibri", size=11, bold=True)
+    font_cell = Font(name="Calibri", size=11, bold=False)
 
-    font_hdr = Font(name="Calibri", size=11, bold=True, color="111827")
-    font_cell = Font(name="Calibri", size=11, bold=False, color="111827")
-    font_sku = Font(name="Calibri", size=10, bold=True, color="0F172A")
-    font_total = Font(name="Calibri", size=10, bold=True, color="111827")
-
-    fill_total = PatternFill("solid", fgColor="F3F4F6")
-
-    align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
-    align_right = Alignment(horizontal="right", vertical="center")
-
-    # Sheet 1: Exact mandatory YesPOS import columns (Row 1 headers, Rows 2..N pure items)
     ws_widths = {
-        "A": 32,
-        "B": 16,
+        "A": 30,
+        "B": 15,
         "C": 14,
-        "D": 14,
-        "E": 14,
-        "F": 12,
+        "D": 12,
+        "E": 13,
+        "F": 10,
     }
     for col_letter, width in ws_widths.items():
         ws.column_dimensions[col_letter].width = width
@@ -848,140 +834,29 @@ def build_qassob_prixod_excel(
         "KelishNarxi",
         "Soni",
     ]
-    ws.row_dimensions[1].height = 20
     for col_i, h_text in enumerate(import_headers, start=1):
         cell = ws.cell(1, col_i, h_text)
         cell.font = font_hdr
-        cell.alignment = align_left if col_i <= 2 else align_right
-
-    money_fmt = "#,##0.00"
-    qty_fmt = "0.###"
 
     for row_idx, it in enumerate(result.items, start=2):
-        ws.row_dimensions[row_idx].height = 19
         unit_val = "Kg" if (it.unit or "").strip().lower() in ("kg", "кг", "") else it.unit.strip()
-        c_name = ws.cell(row_idx, 1, it.name.strip())
-        c_unit = ws.cell(row_idx, 2, unit_val)
+        ws.cell(row_idx, 1, it.name.strip()).font = font_cell
+        ws.cell(row_idx, 2, unit_val).font = font_cell
+
         c_code = ws.cell(row_idx, 3, _barcode_cell_value(it.sku))
-        c_price = ws.cell(row_idx, 4, _num_or_int(it.sale_price))
-        c_cost = ws.cell(row_idx, 5, _num_or_int(it.unit_cost))
-        c_qty = ws.cell(row_idx, 6, _num_or_int(it.qty_kg))
-
-        c_name.alignment = align_left
-        c_unit.alignment = align_left
-        c_code.alignment = align_right
+        c_code.font = font_cell
         c_code.number_format = "0"
-        c_price.alignment = align_right
+
+        c_price = ws.cell(row_idx, 4, _num_or_int(it.sale_price))
+        c_price.font = font_cell
         c_price.number_format = "0"
-        c_cost.alignment = align_right
+
+        c_cost = ws.cell(row_idx, 5, _num_or_int(it.unit_cost))
+        c_cost.font = font_cell
         c_cost.number_format = "0"
-        c_qty.alignment = align_right
-        c_qty.number_format = qty_fmt
 
-        for col_i in range(1, 7):
-            ws.cell(row_idx, col_i).font = font_cell
-
-    # -----------------------------------------------------------------------
-    # Sheet 2: Kategoriya bo'yicha (Xom mol go'sht & Xom qo'y go'sht)
-    # -----------------------------------------------------------------------
-    ws2 = wb.create_sheet(title="Xom go'sht tafsiloti")
-    ws2_widths = {
-        "A": 5,
-        "B": 11,
-        "C": 30,
-        "D": 22,
-        "E": 11,
-        "F": 15,
-        "G": 16,
-        "H": 15,
-        "I": 16,
-        "J": 34,
-    }
-    for col_l, w in ws2_widths.items():
-        ws2.column_dimensions[col_l].width = w
-
-    ws2.merge_cells("A1:J1")
-    ws2["A1"] = f"QASSOB PRIXOD TAFSILOTI — {result.report_date}"
-    ws2["A1"].font = Font(name="Calibri", size=13, bold=True, color="064E28")
-    ws2["A1"].alignment = align_left
-    ws2.row_dimensions[1].height = 24
-
-    cat_hdr_fill = PatternFill("solid", fgColor="DCFCE7")
-    ws2_headers = [
-        "№",
-        "Artikul",
-        "Mahsulot nomi (YesPOS)",
-        "Kategoriya",
-        "Vazn (kg)",
-        "Kirim narxi",
-        "Kirim summasi",
-        "Sotuv narxi",
-        "Sotuv summasi",
-        "Jadvaldagi manbasi",
-    ]
-    ws2.row_dimensions[3].height = 22
-    for idx_h, h_title in enumerate(ws2_headers, start=1):
-        ce = ws2.cell(3, idx_h, h_title)
-        ce.font = font_hdr
-        ce.fill = cat_hdr_fill
-        ce.border = hdr_border
-        ce.alignment = align_center
-
-    r2 = 4
-    for category_label in (CAT_MOL, CAT_QOY):
-        grp_items = [it for it in result.items if it.category_name == category_label]
-        if not grp_items:
-            continue
-        for idx_g, it in enumerate(grp_items, start=1):
-            ws2.row_dimensions[r2].height = 19
-            ws2.cell(r2, 1, idx_g).alignment = align_center
-            c2_sku = ws2.cell(r2, 2, it.sku)
-            c2_sku.alignment = align_center
-            c2_sku.font = font_sku
-            ws2.cell(r2, 3, it.name).alignment = align_left
-            ws2.cell(r2, 4, it.category_name).alignment = align_left
-            c2_q = ws2.cell(r2, 5, it.qty_kg)
-            c2_q.alignment = align_right
-            c2_q.number_format = qty_fmt
-            for col_m, val_m in (
-                (6, it.unit_cost),
-                (7, it.cost_sum),
-                (8, it.sale_price),
-                (9, it.sale_sum),
-            ):
-                cm = ws2.cell(r2, col_m, val_m)
-                cm.alignment = align_right
-                cm.number_format = money_fmt
-            ws2.cell(r2, 10, " + ".join(it.sources)).alignment = align_left
-            for col_i in range(1, 11):
-                ce = ws2.cell(r2, col_i)
-                if col_i != 2:
-                    ce.font = font_cell
-                ce.border = grid_border
-            r2 += 1
-
-        # Category subtotal row
-        ws2.row_dimensions[r2].height = 20
-        ws2.merge_cells(start_row=r2, start_column=1, end_row=r2, end_column=4)
-        ws2.cell(r2, 1, f"Jami — {category_label}:").alignment = align_right
-        sub_kg = round(sum(x.qty_kg for x in grp_items), 3)
-        sub_cost = round(sum(x.cost_sum for x in grp_items), 2)
-        sub_sale = round(sum(x.sale_sum for x in grp_items), 2)
-        c_sk = ws2.cell(r2, 5, sub_kg)
-        c_sk.alignment = align_right
-        c_sk.number_format = qty_fmt
-        c_sc = ws2.cell(r2, 7, sub_cost)
-        c_sc.alignment = align_right
-        c_sc.number_format = money_fmt
-        c_ss = ws2.cell(r2, 9, sub_sale)
-        c_ss.alignment = align_right
-        c_ss.number_format = money_fmt
-        for col_i in range(1, 11):
-            ce = ws2.cell(r2, col_i)
-            ce.font = font_total
-            ce.fill = fill_total
-            ce.border = hdr_border
-        r2 += 1
+        c_qty = ws.cell(row_idx, 6, _num_or_int(it.qty_kg))
+        c_qty.font = font_cell
 
     buf = io.BytesIO()
     wb.save(buf)

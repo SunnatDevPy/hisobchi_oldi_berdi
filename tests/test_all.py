@@ -5299,7 +5299,7 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
 
     xlsx_bytes = build_qassob_prixod_excel(res, order_number="15017")
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
-    assert "Sheet1" in wb.sheetnames and "Xom go'sht tafsiloti" in wb.sheetnames
+    assert wb.sheetnames == ["Sheet1"]
     ws = wb["Sheet1"]
     assert [ws.cell(1, c).value for c in range(1, 7)] == [
         "Nomi",
@@ -5309,6 +5309,7 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
         "KelishNarxi",
         "Soni",
     ]
+    assert ws.max_column == 6
     assert ws.max_row == 22  # 1 header + 21 consolidated SKUs
     assert ws["B2"].value == "Kg"
     sheet_qty_sum = round(sum(float(ws.cell(r, 6).value) for r in range(2, 23)), 3)
@@ -5423,7 +5424,7 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
 
     xlsx_bytes = build_norin_prixod_excel(nb_res)
     wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
-    assert "Sheet1" in wb.sheetnames and "Cheklar tafsiloti" in wb.sheetnames
+    assert wb.sheetnames == ["Sheet1"]
     ws_n = wb["Sheet1"]
     assert [ws_n.cell(1, c).value for c in range(1, 7)] == [
         "Nomi",
@@ -5433,13 +5434,13 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
         "KelishNarxi",
         "Soni",
     ]
+    assert ws_n.max_column == 6 and ws_n.max_row == 2
     assert ws_n["A2"].value == "Norin ot go'shti"
     assert ws_n["B2"].value == "Kg"
     assert ws_n["C2"].value == 10783
     assert ws_n["D2"].value == 125000
     assert ws_n["E2"].value == 110000
     assert ws_n["F2"].value == 21.86
-    assert wb["Cheklar tafsiloti"]["H8"].value == 2_404_600.0
 
     # 2. Verify DB editable costs, daily multi-photo accumulation, duplicate photo dedup, and group ON/OFF toggle
     async def scenario():

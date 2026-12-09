@@ -545,34 +545,21 @@ def build_norin_prixod_excel(
     recipient: str = "IFTIQOR 80",
     supplier: str = "ASADBEK (норин)",
 ) -> bytes:
-    """Build YesPOS-import-ready .xlsx (Sheet1: Nomi/O'lchovBirlik/Barcode/Narxi/KelishNarxi/Soni) + Sheet2 sticker log."""
+    """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | O'lchovBirlik | Barcode | Narxi | KelishNarxi | Soni)."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Sheet1"
 
-    thin = Side(border_style="thin", color="BFBFBF")
-    med_dark = Side(border_style="thin", color="404040")
-    grid_border = Border(left=thin, right=thin, top=thin, bottom=thin)
-    hdr_border = Border(left=med_dark, right=med_dark, top=med_dark, bottom=med_dark)
-
-    font_hdr = Font(name="Calibri", size=11, bold=True, color="111827")
-    font_cell = Font(name="Calibri", size=11, bold=False, color="111827")
-    font_sku = Font(name="Calibri", size=10, bold=True, color="0F172A")
-    font_total = Font(name="Calibri", size=10, bold=True, color="111827")
-
-    fill_total = PatternFill("solid", fgColor="F3F4F6")
-
-    align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
-    align_right = Alignment(horizontal="right", vertical="center")
+    font_hdr = Font(name="Calibri", size=11, bold=True)
+    font_cell = Font(name="Calibri", size=11, bold=False)
 
     for col_l, w in {
         "A": 26,
-        "B": 16,
+        "B": 15,
         "C": 14,
-        "D": 14,
-        "E": 14,
-        "F": 12,
+        "D": 12,
+        "E": 13,
+        "F": 10,
     }.items():
         ws.column_dimensions[col_l].width = w
 
@@ -584,108 +571,27 @@ def build_norin_prixod_excel(
         "KelishNarxi",
         "Soni",
     ]
-    ws.row_dimensions[1].height = 20
     for col_i, h_text in enumerate(import_headers, start=1):
-        ce = ws.cell(1, col_i, h_text)
-        ce.font = font_hdr
-        ce.alignment = align_left if col_i <= 2 else align_right
-
-    money_fmt = "#,##0.00"
-    qty_fmt = "0.###"
+        ws.cell(1, col_i, h_text).font = font_hdr
 
     for row_idx, r in enumerate(result.rows, start=2):
-        ws.row_dimensions[row_idx].height = 19
-        c_name = ws.cell(row_idx, 1, r.name.strip())
-        c_unit = ws.cell(row_idx, 2, "Kg")
+        ws.cell(row_idx, 1, r.name.strip()).font = font_cell
+        ws.cell(row_idx, 2, "Kg").font = font_cell
+
         c_code = ws.cell(row_idx, 3, _barcode_cell_value(r.sku))
-        c_price = ws.cell(row_idx, 4, _num_or_int(r.sale_price))
-        c_cost = ws.cell(row_idx, 5, _num_or_int(r.unit_cost))
-        c_qty = ws.cell(row_idx, 6, _num_or_int(r.total_kg))
-
-        c_name.alignment = align_left
-        c_unit.alignment = align_left
-        c_code.alignment = align_right
+        c_code.font = font_cell
         c_code.number_format = "0"
-        c_price.alignment = align_right
+
+        c_price = ws.cell(row_idx, 4, _num_or_int(r.sale_price))
+        c_price.font = font_cell
         c_price.number_format = "0"
-        c_cost.alignment = align_right
+
+        c_cost = ws.cell(row_idx, 5, _num_or_int(r.unit_cost))
+        c_cost.font = font_cell
         c_cost.number_format = "0"
-        c_qty.alignment = align_right
-        c_qty.number_format = qty_fmt
 
-        for ci in range(1, 7):
-            ws.cell(row_idx, ci).font = font_cell
-
-    # Sheet 2: Individual sticker log
-    ws2 = wb.create_sheet(title="Cheklar tafsiloti")
-    for col_l, w in {
-        "A": 5,
-        "B": 13,
-        "C": 8,
-        "D": 10,
-        "E": 24,
-        "F": 13,
-        "G": 15,
-        "H": 16,
-    }.items():
-        ws2.column_dimensions[col_l].width = w
-
-    ws2.merge_cells("A1:H1")
-    ws2["A1"] = f"NORIN TAROZI CHEKLARI TAFSILOTI — {result.report_date}"
-    ws2["A1"].font = Font(name="Calibri", size=13, bold=True, color="064E28")
-    ws2.row_dimensions[1].height = 24
-
-    hdr_fill2 = PatternFill("solid", fgColor="FEF3C7")
-    for idx_h, title in enumerate(
-        ["№", "Sana", "PLU", "Artikul", "Mahsulot", "Og'irligi (kg)", "Kelish tani", "Kelish summasi"],
-        start=1,
-    ):
-        ce = ws2.cell(3, idx_h, title)
-        ce.font = font_hdr
-        ce.fill = hdr_fill2
-        ce.border = hdr_border
-        ce.alignment = align_center
-
-    cat = load_yespos_norin_catalog()
-    r2 = 4
-    for idx_s, st in enumerate(result.stickers, start=1):
-        meta = cat[st.kind]
-        unit_cost = result.ot_cost_per_kg if st.kind == "ot" else result.mol_cost_per_kg
-        line_cost = round(st.weight_kg * unit_cost, 2)
-        ws2.row_dimensions[r2].height = 19
-        ws2.cell(r2, 1, idx_s).alignment = align_center
-        ws2.cell(r2, 2, st.sticker_date).alignment = align_center
-        ws2.cell(r2, 3, st.plu).alignment = align_center
-        ws2.cell(r2, 4, meta["sku"]).alignment = align_center
-        ws2.cell(r2, 5, meta["name"]).alignment = align_left
-        cw2 = ws2.cell(r2, 6, st.weight_kg)
-        cw2.alignment = align_right
-        cw2.number_format = qty_fmt
-        cu2 = ws2.cell(r2, 7, unit_cost)
-        cu2.alignment = align_right
-        cu2.number_format = money_fmt
-        cs2 = ws2.cell(r2, 8, line_cost)
-        cs2.alignment = align_right
-        cs2.number_format = money_fmt
-        for ci in range(1, 9):
-            ce = ws2.cell(r2, ci)
-            ce.font = font_sku if ci in (3, 4) else font_cell
-            ce.border = grid_border
-        r2 += 1
-
-    ws2.merge_cells(start_row=r2, start_column=1, end_row=r2, end_column=5)
-    ws2.cell(r2, 1, "Jami:").alignment = align_right
-    ctw2 = ws2.cell(r2, 6, result.total_kg)
-    ctw2.alignment = align_right
-    ctw2.number_format = qty_fmt
-    cts2 = ws2.cell(r2, 8, result.total_cost_sum)
-    cts2.alignment = align_right
-    cts2.number_format = money_fmt
-    for ci in range(1, 9):
-        ce = ws2.cell(r2, ci)
-        ce.font = font_total
-        ce.fill = fill_total
-        ce.border = hdr_border
+        c_qty = ws.cell(row_idx, 6, _num_or_int(r.total_kg))
+        c_qty.font = font_cell
 
     buf = io.BytesIO()
     wb.save(buf)
