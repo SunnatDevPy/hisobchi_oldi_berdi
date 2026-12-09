@@ -1364,6 +1364,20 @@ def norin_home_kb(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def prixod_recalc_kb(kind: str) -> InlineKeyboardMarkup:
+    """Single compact recalculate button attached under group Prixod replies."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🔄 Qayta hisoblash",
+                    callback_data=f"{kind}:recalc",
+                )
+            ]
+        ]
+    )
+
+
 def norin_result_kb(chat_id: int, report_date: str) -> InlineKeyboardMarkup:
     """Optional day reset button attached under a Norin summary."""
     parts = report_date.split("-")

@@ -5360,11 +5360,11 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
                     self.photo = [SimpleNamespace(file_id="ph1")]
                     self.document = None
 
-                async def reply(self, text, parse_mode=None):
+                async def reply(self, text, parse_mode=None, reply_markup=None):
                     replies.append(text)
                     return FakeStatusMsg(text)
 
-                async def reply_document(self, doc, caption="", parse_mode=None):
+                async def reply_document(self, doc, caption="", parse_mode=None, reply_markup=None):
                     docs.append((doc.filename, caption))
 
             # Auto-read ON -> replies with "qabul qilindi, jarayonda...", deletes it, then sends written list + .xlsx
@@ -5592,6 +5592,79 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
                 await set_app_setting(db, "norin_text_enabled", "off")
             await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
             assert len(norin_replies) == 5 and len(norin_docs) == 2
+
+            # Verify 3-sticker Ot photo (5.820 + 5.750 + 5.655 = 17.225 kg) NEVER doubles on repeat photo
+            # and attaches the "🔄 Qayta hisoblash" button which recalculates with latest kelish tani.
+            async with maker() as db:
+                await set_app_setting(db, "norin_text_enabled", "on")
+                await set_app_setting(db, "norin_excel_enabled", "off")
+                await set_norin_cost_price(db, "ot", 110_000)
+
+            three_ot = parse_norin_stickers_payload(
+                {
+                    "is_norin_sticker": True,
+                    "stickers": [
+                        {"kind": "ot", "plu": "77", "sticker_date": "09-12-2026", "weight_kg": 5.820},
+                        {"kind": "ot", "plu": "77", "sticker_date": "09-12-2026", "weight_kg": 5.750},
+                        {"kind": "ot", "plu": "77", "sticker_date": "09-12-2026", "weight_kg": 5.655},
+                    ],
+                }
+            )[0]
+
+            async def fake_three_ot_ocr(_bytes):
+                return True, three_ot, []
+
+            monkeypatch.setattr(norin_handler, "extract_norin_stickers_from_image", fake_three_ot_ocr)
+            recalc_kbs = []
+            orig_reply_fn = FakeNorinGroupMsg.reply
+
+            async def capture_reply(self, text, parse_mode=None, reply_markup=None):
+                recalc_kbs.append(reply_markup)
+                return await orig_reply_fn(self, text, parse_mode=parse_mode, reply_markup=reply_markup)
+
+            monkeypatch.setattr(FakeNorinGroupMsg, "reply", capture_reply)
+            await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
+            await norin_handler.handle_norin_group_photo(FakeNorinGroupMsg())
+            assert "17.225 kg" in norin_replies[-1] and "1 894 750" in norin_replies[-1]
+            assert "34.45" not in norin_replies[-1]
+            assert recalc_kbs[-1].inline_keyboard[0][0].callback_data == "norin:recalc"
+
+            # Tap "🔄 Qayta hisoblash" after updating Ot kelish tani to 120 000 -> edits in place to 2 067 000
+            async with maker() as db:
+                await set_norin_cost_price(db, "ot", 120_000)
+
+            edited_texts = []
+            cb_answers = []
+
+            async def fake_dl_by_id(_bot, _fid):
+                return b"fake_norin_jpg"
+
+            monkeypatch.setattr(norin_handler, "_download_by_file_id", fake_dl_by_id)
+
+            class FakeRecalcMsg:
+                def __init__(self):
+                    self.chat = SimpleNamespace(id=-100888999, type="supergroup")
+                    self.message_id = 9001
+                    self.text = norin_replies[-1]
+                    self.html_text = norin_replies[-1]
+                    self.bot = SimpleNamespace()
+                    self.reply_to_message = FakeNorinGroupMsg()
+
+                async def edit_text(self, text, parse_mode=None, reply_markup=None):
+                    edited_texts.append((text, reply_markup))
+
+            class FakeCb:
+                def __init__(self):
+                    self.data = "norin:recalc"
+                    self.message = FakeRecalcMsg()
+
+                async def answer(self, text="", show_alert=False):
+                    cb_answers.append(text)
+
+            await norin_handler.cb_norin_recalc(FakeCb())
+            assert len(edited_texts) == 2
+            assert "17.225 kg" in edited_texts[-1][0] and "2 067 000" in edited_texts[-1][0]
+            assert edited_texts[-1][1].inline_keyboard[0][0].callback_data == "norin:recalc"
         finally:
             await eng.dispose()
 
@@ -5735,11 +5808,11 @@ def test_ombor_prixod_exact_nak953_mapping_excel_and_group_toggle(tmp_path, monk
                     self.photo = [SimpleNamespace(file_id="ph_ombor")]
                     self.document = None
 
-                async def reply(self, text, parse_mode=None):
+                async def reply(self, text, parse_mode=None, reply_markup=None):
                     replies.append(text)
                     return FakeStatus(text)
 
-                async def reply_document(self, doc, caption="", parse_mode=None):
+                async def reply_document(self, doc, caption="", parse_mode=None, reply_markup=None):
                     docs.append((doc.filename, caption))
 
             msg = FakeOmborMsg()

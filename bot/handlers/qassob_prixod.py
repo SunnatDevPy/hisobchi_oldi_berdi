@@ -25,7 +25,12 @@ from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
 from bot.auth import can_write_role, deny_if_unauthorized, is_admin_role
 from bot.handlers.settings_groups import get_bot_username
-from bot.keyboards import cancel_reply_keyboard, main_menu_keyboard, qassob_home_kb
+from bot.keyboards import (
+    cancel_reply_keyboard,
+    main_menu_keyboard,
+    prixod_recalc_kb,
+    qassob_home_kb,
+)
 from bot.states import QassobStates
 from database.crud import get_app_setting, get_group_config, set_app_setting
 from database.session import async_session_maker
@@ -41,6 +46,7 @@ router = Router(name="qassob_prixod")
 logger = logging.getLogger("hisobot_bot.qassob_handler")
 
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+_QASSOB_RECALC_ACTIVE: set[tuple[int, int]] = set()
 
 
 async def _load_qassob_group_state() -> tuple[Optional[str], bool, bool, bool, bool]:
@@ -265,10 +271,16 @@ async def _deliver_qassob_outputs(
         )
 
     if reply_in_thread:
+        recalc_kb = prixod_recalc_kb("qassob")
         if send_text:
-            await target_msg.reply(written_html, parse_mode="HTML")
+            await target_msg.reply(written_html, parse_mode="HTML", reply_markup=recalc_kb)
         if doc is not None:
-            await target_msg.reply_document(doc, caption=caption, parse_mode="HTML")
+            await target_msg.reply_document(
+                doc,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=recalc_kb if not send_text else None,
+            )
     else:
         if send_text:
             await target_msg.answer(
@@ -424,3 +436,74 @@ async def handle_qassob_group_photo(message: Message) -> None:
         send_excel=excel_on,
         send_text=text_on,
     )
+
+
+@router.callback_query(F.data == "qassob:recalc")
+async def cb_qassob_recalc(callback: CallbackQuery) -> None:
+    """Re-read the replied Qassob photo from scratch and update the summary in place."""
+    msg = callback.message
+    if msg is None:
+        await callback.answer()
+        return
+
+    lock_key = (int(msg.chat.id), int(msg.message_id))
+    if lock_key in _QASSOB_RECALC_ACTIVE:
+        await callback.answer("⏳ Qayta hisoblash jarayonda...", show_alert=False)
+        return
+
+    orig = getattr(msg, "reply_to_message", None)
+    if orig is None:
+        await callback.answer("⚠️ Asl rasm topilmadi. Rasmni qayta tashlang.", show_alert=True)
+        return
+
+    _QASSOB_RECALC_ACTIVE.add(lock_key)
+    await callback.answer("⏳ Qayta hisoblanmoqda...")
+    prev_text = msg.html_text if getattr(msg, "text", None) else None
+    if prev_text is not None:
+        with suppress(Exception):
+            await msg.edit_text("⏳ <b>Qayta hisoblanmoqda...</b>", parse_mode="HTML")
+
+    try:
+        async with async_session_maker() as db:
+            excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
+            text_val = await get_app_setting(db, "qassob_text_enabled", "on")
+        excel_on = (excel_val or "on").strip().lower() != "off"
+        text_on = (text_val or "on").strip().lower() != "off"
+
+        img_bytes = await _download_message_image_bytes(orig)
+        if not img_bytes:
+            raise ValueError("image_missing")
+        is_table, result = await extract_qassob_prixod_from_image(img_bytes)
+        if not is_table or result is None:
+            raise ValueError("ocr_empty")
+
+        recalc_kb = prixod_recalc_kb("qassob")
+        if prev_text is not None:
+            new_html = format_qassob_written_report(result, html_mode=True)
+            with suppress(Exception):
+                await msg.edit_text(new_html, parse_mode="HTML", reply_markup=recalc_kb)
+        if excel_on:
+            xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+            fname = f"Qassob_Prixod_{result.report_date}.xlsx"
+            doc = BufferedInputFile(xlsx_bytes, filename=fname)
+            caption = (
+                f"📥 <b>Qassob {result.report_date}</b> • {result.total_kg:g} kg • "
+                f"<b>{format_uzs(result.total_cost_sum)} so'm</b>"
+            )
+            await orig.reply_document(
+                doc,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=recalc_kb if not text_on else None,
+            )
+    except Exception as exc:
+        logger.warning("Qassob recalc error in chat %s: %s", msg.chat.id, exc)
+        if prev_text is not None:
+            with suppress(Exception):
+                await msg.edit_text(
+                    prev_text,
+                    parse_mode="HTML",
+                    reply_markup=prixod_recalc_kb("qassob"),
+                )
+    finally:
+        _QASSOB_RECALC_ACTIVE.discard(lock_key)

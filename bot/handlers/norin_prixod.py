@@ -28,7 +28,7 @@ from bot.keyboards import (
     cancel_reply_keyboard,
     main_menu_keyboard,
     norin_home_kb,
-    norin_result_kb,
+    prixod_recalc_kb,
 )
 from bot.states import NorinStates
 from database.crud import get_app_setting, get_group_config, set_app_setting
@@ -54,6 +54,36 @@ _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 # Buffer multi-photo Telegram albums (media_group_id) for 1.6s before running OCR together
 _ALBUM_BUFFERS: Dict[str, List[Message]] = {}
 _ALBUM_TASKS: Dict[str, asyncio.Task] = {}
+# Map (chat_id, reply_message_id) -> list of Telegram file_ids (for multi-photo album recalc)
+_NORIN_REPLY_FILES: Dict[Tuple[int, int], List[str]] = {}
+_NORIN_RECALC_ACTIVE: set[Tuple[int, int]] = set()
+
+
+def _extract_file_id(message: Message) -> Optional[str]:
+    if message.photo:
+        return message.photo[-1].file_id
+    if message.document:
+        doc = message.document
+        mime = (doc.mime_type or "").lower()
+        fname = (doc.file_name or "").lower()
+        if mime.startswith("image/") or fname.endswith(_IMAGE_EXTS):
+            return doc.file_id
+    return None
+
+
+async def _download_by_file_id(bot, file_id: str) -> Optional[bytes]:
+    buf = io.BytesIO()
+    await bot.download(file_id, destination=buf)
+    return buf.getvalue() or None
+
+
+def _remember_reply_files(chat_id: int, reply_msg_id: int, file_ids: List[str]) -> None:
+    if not file_ids:
+        return
+    if len(_NORIN_REPLY_FILES) > 200:
+        oldest = next(iter(_NORIN_REPLY_FILES))
+        _NORIN_REPLY_FILES.pop(oldest, None)
+    _NORIN_REPLY_FILES[(int(chat_id), int(reply_msg_id))] = list(file_ids)
 
 
 async def _load_norin_state() -> Tuple[Optional[str], bool, bool, float, float, bool, bool]:
@@ -363,8 +393,7 @@ async def _process_norin_messages(
 
     batch_stickers: List[NorinStickerItem] = []
     all_warnings: List[str] = []
-    any_dup = False
-    daily_stickers: List[NorinStickerItem] = []
+    source_file_ids: List[str] = []
 
     excel_on = False
     text_on = True
@@ -377,7 +406,10 @@ async def _process_norin_messages(
             text_on = (text_val or "on").strip().lower() != "off"
 
         for msg in messages:
-            img_bytes, uniq_id = await _download_image_with_uid(msg)
+            fid = _extract_file_id(msg)
+            if fid:
+                source_file_ids.append(fid)
+            img_bytes, _uniq_id = await _download_image_with_uid(msg)
             if not img_bytes:
                 continue
             ok, stickers, warns = await extract_norin_stickers_from_image(img_bytes)
@@ -385,14 +417,6 @@ async def _process_norin_messages(
                 continue
             batch_stickers.extend(stickers)
             all_warnings.extend(warns)
-            if is_group:
-                async with async_session_maker() as db:
-                    day_items, was_dup = await save_norin_stickers_and_load_day(
-                        db, msg.chat.id, stickers, photo_unique_id=uniq_id
-                    )
-                if was_dup:
-                    any_dup = True
-                daily_stickers = day_items
     except GeminiRateLimitError:
         if is_group:
             if wait_msg:
@@ -435,43 +459,36 @@ async def _process_norin_messages(
         mol_cost_per_kg=mol_cost,
         warnings=all_warnings,
     )
-    daily_res: Optional[NorinPrixodResult] = None
-    if is_group and daily_stickers:
-        daily_res = build_norin_result(
-            daily_stickers,
-            ot_cost_per_kg=ot_cost,
-            mol_cost_per_kg=mol_cost,
-        )
 
     if not text_on and not excel_on:
         text_on = True
-    export_res = daily_res if (daily_res and daily_res.total_stickers >= batch_res.total_stickers) else batch_res
-    written_html = (
-        format_norin_written_report(
-            batch_res,
-            daily_result=daily_res,
-            html_mode=True,
-            duplicate_photo=any_dup,
-        )
-        if text_on
-        else ""
-    )
+    written_html = format_norin_written_report(batch_res, html_mode=True) if text_on else ""
     doc = None
     caption = ""
     if excel_on:
-        xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, export_res)
-        fname = f"Norin_Prixod_{export_res.report_date}.xlsx"
+        xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, batch_res)
+        fname = f"Norin_Prixod_{batch_res.report_date}.xlsx"
         doc = BufferedInputFile(xlsx_bytes, filename=fname)
         caption = (
-            f"📥 <b>Norin {export_res.report_date}</b> • {export_res.total_kg:g} kg • "
-            f"<b>{format_uzs(export_res.total_cost_sum)} so'm</b>"
+            f"📥 <b>Norin {batch_res.report_date}</b> • {batch_res.total_kg:g} kg • "
+            f"<b>{format_uzs(batch_res.total_cost_sum)} so'm</b>"
         )
 
     if is_group:
+        recalc_kb = prixod_recalc_kb("norin")
         if text_on:
-            await anchor.reply(written_html, parse_mode="HTML")
+            sent = await anchor.reply(written_html, parse_mode="HTML", reply_markup=recalc_kb)
+            if sent and getattr(sent, "message_id", None):
+                _remember_reply_files(anchor.chat.id, sent.message_id, source_file_ids)
         if doc is not None:
-            await anchor.reply_document(doc, caption=caption, parse_mode="HTML")
+            sent_doc = await anchor.reply_document(
+                doc,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=recalc_kb if not text_on else None,
+            )
+            if not text_on and sent_doc and getattr(sent_doc, "message_id", None):
+                _remember_reply_files(anchor.chat.id, sent_doc.message_id, source_file_ids)
     else:
         if state is not None:
             await state.clear()
@@ -566,3 +583,111 @@ async def handle_norin_group_photo(message: Message) -> None:
         _schedule_album_flush(message.media_group_id, message, is_group=True)
         return
     await _process_norin_messages([message], is_group=True)
+
+
+@router.callback_query(F.data == "norin:recalc")
+async def cb_norin_recalc(callback: CallbackQuery) -> None:
+    """Re-read the replied Norin photo(s) from scratch and update the summary in place."""
+    msg = callback.message
+    if msg is None:
+        await callback.answer()
+        return
+
+    lock_key = (int(msg.chat.id), int(msg.message_id))
+    if lock_key in _NORIN_RECALC_ACTIVE:
+        await callback.answer("⏳ Qayta hisoblash jarayonda...", show_alert=False)
+        return
+
+    file_ids = list(_NORIN_REPLY_FILES.get(lock_key) or [])
+    orig = getattr(msg, "reply_to_message", None)
+    if not file_ids and orig is not None:
+        fid = _extract_file_id(orig)
+        if fid:
+            file_ids = [fid]
+
+    if not file_ids and orig is None:
+        await callback.answer("⚠️ Asl rasm topilmadi. Rasmni qayta tashlang.", show_alert=True)
+        return
+
+    _NORIN_RECALC_ACTIVE.add(lock_key)
+    await callback.answer("⏳ Qayta hisoblanmoqda...")
+    prev_text = msg.html_text if getattr(msg, "text", None) else None
+    if prev_text is not None:
+        with suppress(Exception):
+            await msg.edit_text("⏳ <b>Qayta hisoblanmoqda...</b>", parse_mode="HTML")
+
+    try:
+        async with async_session_maker() as db:
+            ot_cost, mol_cost = await get_norin_cost_prices(db)
+            excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
+            text_val = await get_app_setting(db, "norin_text_enabled", "on")
+        excel_on = (excel_val or "off").strip().lower() == "on"
+        text_on = (text_val or "on").strip().lower() != "off"
+
+        batch_stickers: List[NorinStickerItem] = []
+        all_warnings: List[str] = []
+        if file_ids:
+            for fid in file_ids:
+                img_bytes = await _download_by_file_id(msg.bot, fid)
+                if not img_bytes:
+                    continue
+                ok, stickers, warns = await extract_norin_stickers_from_image(img_bytes)
+                if ok and stickers:
+                    batch_stickers.extend(stickers)
+                    all_warnings.extend(warns)
+        elif orig is not None:
+            img_bytes, _ = await _download_image_with_uid(orig)
+            if img_bytes:
+                ok, stickers, warns = await extract_norin_stickers_from_image(img_bytes)
+                if ok and stickers:
+                    batch_stickers.extend(stickers)
+                    all_warnings.extend(warns)
+
+        if not batch_stickers:
+            if prev_text is not None:
+                with suppress(Exception):
+                    await msg.edit_text(
+                        prev_text,
+                        parse_mode="HTML",
+                        reply_markup=prixod_recalc_kb("norin"),
+                    )
+            return
+
+        res = build_norin_result(
+            batch_stickers,
+            ot_cost_per_kg=ot_cost,
+            mol_cost_per_kg=mol_cost,
+            warnings=all_warnings,
+        )
+        recalc_kb = prixod_recalc_kb("norin")
+        if prev_text is not None:
+            new_html = format_norin_written_report(res, html_mode=True)
+            with suppress(Exception):
+                await msg.edit_text(new_html, parse_mode="HTML", reply_markup=recalc_kb)
+        if excel_on and orig is not None:
+            xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, res)
+            fname = f"Norin_Prixod_{res.report_date}.xlsx"
+            doc = BufferedInputFile(xlsx_bytes, filename=fname)
+            caption = (
+                f"📥 <b>Norin {res.report_date}</b> • {res.total_kg:g} kg • "
+                f"<b>{format_uzs(res.total_cost_sum)} so'm</b>"
+            )
+            sent_doc = await orig.reply_document(
+                doc,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=recalc_kb if not text_on else None,
+            )
+            if not text_on and sent_doc and getattr(sent_doc, "message_id", None):
+                _remember_reply_files(msg.chat.id, sent_doc.message_id, file_ids)
+    except Exception as exc:
+        logger.warning("Norin recalc error in chat %s: %s", msg.chat.id, exc)
+        if prev_text is not None:
+            with suppress(Exception):
+                await msg.edit_text(
+                    prev_text,
+                    parse_mode="HTML",
+                    reply_markup=prixod_recalc_kb("norin"),
+                )
+    finally:
+        _NORIN_RECALC_ACTIVE.discard(lock_key)
