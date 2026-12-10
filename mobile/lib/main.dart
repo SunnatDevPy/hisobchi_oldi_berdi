@@ -14249,6 +14249,9 @@ class _TelegramGroupsAndBotSettingsSheetState
     final qassobText = prefs['qassob_text_enabled'] != false;
     final norinText = prefs['norin_text_enabled'] != false;
     final omborText = prefs['ombor_text_enabled'] != false;
+    final qassobBarcode = prefs['qassob_barcode_enabled'] == true;
+    final norinBarcode = prefs['norin_barcode_enabled'] == true;
+    final omborBarcode = prefs['ombor_barcode_enabled'] == true;
     final calls = (aiStats['calls'] as num?)?.toInt() ?? 0;
     final monthTokens = (aiStats['month_tokens'] as num?)?.toInt() ?? 0;
 
@@ -14352,6 +14355,15 @@ class _TelegramGroupsAndBotSettingsSheetState
                             () => widget.api.updateBotPrefs(qassobExcelEnabled: v),
                           ),
                 ),
+                FilterChip(
+                  label: const Text('🏷 Barcode'),
+                  selected: qassobBarcode,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(qassobBarcodeEnabled: v),
+                          ),
+                ),
               ],
             ),
             const SizedBox(height: 6),
@@ -14393,6 +14405,15 @@ class _TelegramGroupsAndBotSettingsSheetState
                             () => widget.api.updateBotPrefs(norinExcelEnabled: v),
                           ),
                 ),
+                FilterChip(
+                  label: const Text('🏷 Barcode'),
+                  selected: norinBarcode,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(norinBarcodeEnabled: v),
+                          ),
+                ),
               ],
             ),
             const SizedBox(height: 6),
@@ -14432,6 +14453,15 @@ class _TelegramGroupsAndBotSettingsSheetState
                       ? null
                       : (v) => _runAction(
                             () => widget.api.updateBotPrefs(omborExcelEnabled: v),
+                          ),
+                ),
+                FilterChip(
+                  label: const Text('🏷 Barcode'),
+                  selected: omborBarcode,
+                  onSelected: _busy
+                      ? null
+                      : (v) => _runAction(
+                            () => widget.api.updateBotPrefs(omborBarcodeEnabled: v),
                           ),
                 ),
               ],

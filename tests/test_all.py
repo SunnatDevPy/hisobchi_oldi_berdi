@@ -5315,7 +5315,11 @@ def test_qassob_prixod_exact_dec6_mapping_excel_and_group_toggle(tmp_path, monke
     assert ws.max_column == 6
     assert ws.max_row == 22  # 1 header + 21 consolidated SKUs
     assert ws["B2"].value == "Kg"
-    assert isinstance(ws["C2"].value, int) and ws["C2"].value > 0
+    assert (ws["C2"].value or "") == ""  # default barcode is empty
+    wb_bc = openpyxl.load_workbook(
+        io.BytesIO(build_qassob_prixod_excel(res, order_number="15017", include_barcode=True))
+    )
+    assert isinstance(wb_bc["Sheet1"]["C2"].value, int) and wb_bc["Sheet1"]["C2"].value > 0
     sheet_qty_sum = round(sum(float(ws.cell(r, 6).value) for r in range(2, 23)), 3)
     sheet_cost_sum = round(sum(float(ws.cell(r, 5).value) * float(ws.cell(r, 6).value) for r in range(2, 23)), 2)
     sheet_sale_sum = round(sum(float(ws.cell(r, 4).value) * float(ws.cell(r, 6).value) for r in range(2, 23)), 2)
@@ -5448,10 +5452,12 @@ def test_norin_prixod_stickers_editable_costs_ledger_and_group_toggle(tmp_path, 
     assert ws_n.max_column == 6 and ws_n.max_row == 2
     assert ws_n["A2"].value == "Norin ot go'shti"
     assert ws_n["B2"].value == "Kg"
-    assert ws_n["C2"].value == 10783
+    assert (ws_n["C2"].value or "") == ""  # default barcode is empty
     assert ws_n["D2"].value == 125000
     assert ws_n["E2"].value == 110000
     assert ws_n["F2"].value == 21.86
+    wb_nbc = openpyxl.load_workbook(io.BytesIO(build_norin_prixod_excel(nb_res, include_barcode=True)))
+    assert wb_nbc["Sheet1"]["C2"].value == 10783
 
     # 2. Verify DB editable costs, daily multi-photo accumulation, duplicate photo dedup, and group ON/OFF toggle
     async def scenario():
@@ -5759,17 +5765,20 @@ def test_ombor_prixod_exact_nak953_mapping_excel_and_group_toggle(tmp_path, monk
         "Soni",
     ]
     assert ws.max_column == 6 and ws.max_row == 30  # 1 header + 29 items
-    holodes_row = [r for r in range(2, 31) if ws.cell(r, 3).value == 10048][0]
-    assert ws.cell(holodes_row, 2).value == "Dona"
-    assert ws.cell(holodes_row, 3).value == 10048
-    assert ws.cell(holodes_row, 4).value == 20000
-    assert ws.cell(holodes_row, 5).value == 15000
-    assert ws.cell(holodes_row, 6).value == 72
-    tovuq_qazi_row = [r for r in range(2, 31) if ws.cell(r, 3).value == 10029][0]
-    assert ws.cell(tovuq_qazi_row, 2).value == "Kg"
-    assert ws.cell(tovuq_qazi_row, 4).value == 97000
-    assert ws.cell(tovuq_qazi_row, 5).value == 75000
-    assert ws.cell(tovuq_qazi_row, 6).value == 5.3
+    assert all((ws.cell(r, 3).value or "") == "" for r in range(2, 31))  # default barcode is empty
+    wb_obc = openpyxl.load_workbook(io.BytesIO(build_ombor_prixod_excel(res, include_barcode=True)))
+    ws_obc = wb_obc["Sheet1"]
+    holodes_row = [r for r in range(2, 31) if ws_obc.cell(r, 3).value == 10048][0]
+    assert ws_obc.cell(holodes_row, 2).value == "Dona"
+    assert ws_obc.cell(holodes_row, 3).value == 10048
+    assert ws_obc.cell(holodes_row, 4).value == 20000
+    assert ws_obc.cell(holodes_row, 5).value == 15000
+    assert ws_obc.cell(holodes_row, 6).value == 72
+    tovuq_qazi_row = [r for r in range(2, 31) if ws_obc.cell(r, 3).value == 10029][0]
+    assert ws_obc.cell(tovuq_qazi_row, 2).value == "Kg"
+    assert ws_obc.cell(tovuq_qazi_row, 4).value == 97000
+    assert ws_obc.cell(tovuq_qazi_row, 5).value == 75000
+    assert ws_obc.cell(tovuq_qazi_row, 6).value == 5.3
 
     async def scenario():
         db_file = tmp_path / "ombor_test.db"

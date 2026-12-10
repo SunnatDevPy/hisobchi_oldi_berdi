@@ -49,19 +49,21 @@ _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 _QASSOB_RECALC_ACTIVE: set[tuple[int, int]] = set()
 
 
-async def _load_qassob_group_state() -> tuple[Optional[str], bool, bool, bool, bool]:
-    """Return ``(group_title_or_none, is_bound, auto_read_on, excel_on, text_on)``."""
+async def _load_qassob_group_state() -> tuple[Optional[str], bool, bool, bool, bool, bool]:
+    """Return ``(group_title_or_none, is_bound, auto_read_on, excel_on, text_on, barcode_on)``."""
     async with async_session_maker() as db:
         cfg = await get_group_config(db, "qassob")
         auto_val = await get_app_setting(db, "qassob_group_auto_read", "on")
         excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
         text_val = await get_app_setting(db, "qassob_text_enabled", "on")
+        bc_val = await get_app_setting(db, "qassob_barcode_enabled", "off")
     bound = bool(cfg and cfg.chat_id)
     title = (cfg.title or str(cfg.chat_id)) if bound else None
     auto_on = (auto_val or "on").strip().lower() != "off"
     excel_on = (excel_val or "on").strip().lower() != "off"
     text_on = (text_val or "on").strip().lower() != "off"
-    return title, bound, auto_on, excel_on, text_on
+    barcode_on = (bc_val or "off").strip().lower() == "on"
+    return title, bound, auto_on, excel_on, text_on, barcode_on
 
 
 def _render_qassob_prompt_text(
@@ -70,6 +72,7 @@ def _render_qassob_prompt_text(
     auto_on: bool,
     excel_on: bool = True,
     text_on: bool = True,
+    barcode_on: bool = False,
 ) -> str:
     grp_line = (
         f"🔗 Qassoblar guruhi: <b>{html.escape(group_title or '')}</b> "
@@ -79,7 +82,8 @@ def _render_qassob_prompt_text(
     )
     out_line = (
         f"📝 Matn: <b>{'🟢 YOQILGAN' if text_on else '🔴 O‘CHIQ'}</b>  •  "
-        f"📊 Excel (.xlsx): <b>{'🟢 YOQILGAN' if excel_on else '🔴 O‘CHIQ'}</b>"
+        f"📊 Excel (.xlsx): <b>{'🟢 YOQILGAN' if excel_on else '🔴 O‘CHIQ'}</b>  •  "
+        f"🏷 Barcode: <b>{'🟢 YOQ' if barcode_on else '⚪ BO‘SH'}</b>"
     )
     return (
         "🥩 <b>Qassob Prixod (Rasm → Artikul + Excel)</b>\n\n"
@@ -103,10 +107,10 @@ async def start_qassob_flow(
         await message.answer("🔒 Bu bo'lim faqat admin va kassir uchun.")
         return
     await state.set_state(QassobStates.waiting_qassob_photo)
-    grp_title, bound, auto_on, excel_on, text_on = await _load_qassob_group_state()
+    grp_title, bound, auto_on, excel_on, text_on, barcode_on = await _load_qassob_group_state()
     username = await get_bot_username(message.bot)
     await message.answer(
-        _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on),
+        _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on, barcode_on),
         parse_mode="HTML",
         reply_markup=qassob_home_kb(
             is_admin=is_admin_role(uid),
@@ -115,6 +119,7 @@ async def start_qassob_flow(
             bot_username=username,
             excel_enabled=excel_on,
             text_enabled=text_on,
+            barcode_enabled=barcode_on,
         ),
     )
     await message.answer(
@@ -136,11 +141,11 @@ async def cb_qassob_toggle_auto(cb: CallbackQuery) -> None:
         cur = await get_app_setting(db, "qassob_group_auto_read", "on")
         cur_on = (cur or "on").strip().lower() != "off"
         await set_app_setting(db, "qassob_group_auto_read", "off" if cur_on else "on")
-    grp_title, bound, auto_on, excel_on, text_on = await _load_qassob_group_state()
+    grp_title, bound, auto_on, excel_on, text_on, barcode_on = await _load_qassob_group_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on),
+            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on, barcode_on),
             parse_mode="HTML",
             reply_markup=qassob_home_kb(
                 is_admin=True,
@@ -149,6 +154,7 @@ async def cb_qassob_toggle_auto(cb: CallbackQuery) -> None:
                 bot_username=username,
                 excel_enabled=excel_on,
                 text_enabled=text_on,
+                barcode_enabled=barcode_on,
             ),
         )
     await cb.answer(
@@ -172,11 +178,11 @@ async def cb_qassob_toggle_text(cb: CallbackQuery) -> None:
             )
             return
         await set_app_setting(db, "qassob_text_enabled", "off" if cur_txt else "on")
-    grp_title, bound, auto_on, excel_on, text_on = await _load_qassob_group_state()
+    grp_title, bound, auto_on, excel_on, text_on, barcode_on = await _load_qassob_group_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on),
+            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on, barcode_on),
             parse_mode="HTML",
             reply_markup=qassob_home_kb(
                 is_admin=True,
@@ -185,6 +191,7 @@ async def cb_qassob_toggle_text(cb: CallbackQuery) -> None:
                 bot_username=username,
                 excel_enabled=excel_on,
                 text_enabled=text_on,
+                barcode_enabled=barcode_on,
             ),
         )
     await cb.answer(
@@ -208,11 +215,11 @@ async def cb_qassob_toggle_excel(cb: CallbackQuery) -> None:
             )
             return
         await set_app_setting(db, "qassob_excel_enabled", "off" if cur_xls else "on")
-    grp_title, bound, auto_on, excel_on, text_on = await _load_qassob_group_state()
+    grp_title, bound, auto_on, excel_on, text_on, barcode_on = await _load_qassob_group_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on),
+            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on, barcode_on),
             parse_mode="HTML",
             reply_markup=qassob_home_kb(
                 is_admin=True,
@@ -221,12 +228,43 @@ async def cb_qassob_toggle_excel(cb: CallbackQuery) -> None:
                 bot_username=username,
                 excel_enabled=excel_on,
                 text_enabled=text_on,
+                barcode_enabled=barcode_on,
             ),
         )
     await cb.answer(
         "🟢 Qassob Excel (.xlsx) YOQILDI!"
         if excel_on
         else "🔴 Qassob Excel (.xlsx) O'CHIRILDI (faqat Matn)!"
+    )
+
+
+@router.callback_query(F.data == "qassob:toggle_barcode")
+async def cb_qassob_toggle_barcode(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        cur_bc = (await get_app_setting(db, "qassob_barcode_enabled", "off") or "off").strip().lower() == "on"
+        await set_app_setting(db, "qassob_barcode_enabled", "off" if cur_bc else "on")
+    grp_title, bound, auto_on, excel_on, text_on, barcode_on = await _load_qassob_group_state()
+    username = await get_bot_username(cb.bot)
+    with suppress(Exception):
+        await cb.message.edit_text(
+            _render_qassob_prompt_text(grp_title, bound, auto_on, excel_on, text_on, barcode_on),
+            parse_mode="HTML",
+            reply_markup=qassob_home_kb(
+                is_admin=True,
+                group_bound=bound,
+                auto_read_on=auto_on,
+                bot_username=username,
+                excel_enabled=excel_on,
+                text_enabled=text_on,
+                barcode_enabled=barcode_on,
+            ),
+        )
+    await cb.answer(
+        "🟢 Qassob Excel Barcode YOQILDI (to'ldiriladi)!"
+        if barcode_on
+        else "⚪ Qassob Excel Barcode O'CHIRILDI (bo'sh chiqadi)!"
     )
 
 
@@ -254,6 +292,7 @@ async def _deliver_qassob_outputs(
     restore_main_menu: bool = False,
     send_excel: bool = True,
     send_text: bool = True,
+    include_barcode: bool = False,
 ) -> None:
     """Send the formatted HTML written report and/or the YesPOS import .xlsx document."""
     if not send_text and not send_excel:
@@ -262,7 +301,9 @@ async def _deliver_qassob_outputs(
     doc = None
     caption = ""
     if send_excel:
-        xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+        xlsx_bytes = await asyncio.to_thread(
+            build_qassob_prixod_excel, result, include_barcode=include_barcode
+        )
         fname = f"Qassob_Prixod_{result.report_date}.xlsx"
         doc = BufferedInputFile(xlsx_bytes, filename=fname)
         caption = (
@@ -342,8 +383,10 @@ async def handle_private_qassob_photo(message: Message, state: FSMContext) -> No
     async with async_session_maker() as db:
         excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
         text_val = await get_app_setting(db, "qassob_text_enabled", "on")
+        bc_val = await get_app_setting(db, "qassob_barcode_enabled", "off")
     excel_on = (excel_val or "on").strip().lower() != "off"
     text_on = (text_val or "on").strip().lower() != "off"
+    barcode_on = (bc_val or "off").strip().lower() == "on"
     await _deliver_qassob_outputs(
         message,
         result,
@@ -351,6 +394,7 @@ async def handle_private_qassob_photo(message: Message, state: FSMContext) -> No
         restore_main_menu=True,
         send_excel=excel_on,
         send_text=text_on,
+        include_barcode=barcode_on,
     )
 
 
@@ -386,8 +430,10 @@ async def handle_qassob_group_photo(message: Message) -> None:
             return
         excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
         text_val = await get_app_setting(db, "qassob_text_enabled", "on")
+        bc_val = await get_app_setting(db, "qassob_barcode_enabled", "off")
     excel_on = (excel_val or "on").strip().lower() != "off"
     text_on = (text_val or "on").strip().lower() != "off"
+    barcode_on = (bc_val or "off").strip().lower() == "on"
 
     wait_msg: Optional[Message] = None
     with suppress(Exception):
@@ -435,6 +481,7 @@ async def handle_qassob_group_photo(message: Message) -> None:
         restore_main_menu=False,
         send_excel=excel_on,
         send_text=text_on,
+        include_barcode=barcode_on,
     )
 
 
@@ -467,8 +514,10 @@ async def cb_qassob_recalc(callback: CallbackQuery) -> None:
         async with async_session_maker() as db:
             excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
             text_val = await get_app_setting(db, "qassob_text_enabled", "on")
+            bc_val = await get_app_setting(db, "qassob_barcode_enabled", "off")
         excel_on = (excel_val or "on").strip().lower() != "off"
         text_on = (text_val or "on").strip().lower() != "off"
+        barcode_on = (bc_val or "off").strip().lower() == "on"
 
         img_bytes = await _download_message_image_bytes(orig)
         if not img_bytes:
@@ -483,7 +532,9 @@ async def cb_qassob_recalc(callback: CallbackQuery) -> None:
             with suppress(Exception):
                 await msg.edit_text(new_html, parse_mode="HTML", reply_markup=recalc_kb)
         if excel_on:
-            xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+            xlsx_bytes = await asyncio.to_thread(
+                build_qassob_prixod_excel, result, include_barcode=barcode_on
+            )
             fname = f"Qassob_Prixod_{result.report_date}.xlsx"
             doc = BufferedInputFile(xlsx_bytes, filename=fname)
             caption = (

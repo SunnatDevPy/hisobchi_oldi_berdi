@@ -86,19 +86,21 @@ def _remember_reply_files(chat_id: int, reply_msg_id: int, file_ids: List[str]) 
     _NORIN_REPLY_FILES[(int(chat_id), int(reply_msg_id))] = list(file_ids)
 
 
-async def _load_norin_state() -> Tuple[Optional[str], bool, bool, float, float, bool, bool]:
+async def _load_norin_state() -> Tuple[Optional[str], bool, bool, float, float, bool, bool, bool]:
     async with async_session_maker() as db:
         cfg = await get_group_config(db, "norin")
         auto_val = await get_app_setting(db, "norin_group_auto_read", "on")
         excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
         text_val = await get_app_setting(db, "norin_text_enabled", "on")
+        bc_val = await get_app_setting(db, "norin_barcode_enabled", "off")
         ot_cost, mol_cost = await get_norin_cost_prices(db)
     bound = bool(cfg and cfg.chat_id)
     title = (cfg.title or str(cfg.chat_id)) if bound else None
     auto_on = (auto_val or "on").strip().lower() != "off"
     excel_on = (excel_val or "off").strip().lower() == "on"
     text_on = (text_val or "on").strip().lower() != "off"
-    return title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on
+    barcode_on = (bc_val or "off").strip().lower() == "on"
+    return title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on
 
 
 def _render_norin_prompt_text(
@@ -109,6 +111,7 @@ def _render_norin_prompt_text(
     mol_cost: float,
     excel_on: bool = False,
     text_on: bool = True,
+    barcode_on: bool = False,
 ) -> str:
     grp_line = (
         f"🔗 Norin guruhi: <b>{html.escape(group_title or '')}</b> "
@@ -118,7 +121,8 @@ def _render_norin_prompt_text(
     )
     out_line = (
         f"📝 Matn: <b>{'🟢 YOQILGAN' if text_on else '🔴 O‘CHIQ'}</b>  •  "
-        f"📊 Excel (.xlsx): <b>{'🟢 YOQILGAN' if excel_on else '🔴 O‘CHIQ'}</b>"
+        f"📊 Excel (.xlsx): <b>{'🟢 YOQILGAN' if excel_on else '🔴 O‘CHIQ'}</b>  •  "
+        f"🏷 Barcode: <b>{'🟢 YOQ' if barcode_on else '⚪ BO‘SH'}</b>"
     )
     return (
         "🍜 <b>Norin Prixod (Tarozi cheki → Kelish hisob + Excel)</b>\n\n"
@@ -142,10 +146,12 @@ async def start_norin_flow(
         await message.answer("🔒 Bu bo'lim faqat admin va kassir uchun.")
         return
     await state.set_state(NorinStates.waiting_norin_photo)
-    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on = await _load_norin_state()
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on = await _load_norin_state()
     username = await get_bot_username(message.bot)
     await message.answer(
-        _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
+        _render_norin_prompt_text(
+            grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on
+        ),
         parse_mode="HTML",
         reply_markup=norin_home_kb(
             is_admin=is_admin_role(uid),
@@ -156,6 +162,7 @@ async def start_norin_flow(
             bot_username=username,
             excel_enabled=excel_on,
             text_enabled=text_on,
+            barcode_enabled=barcode_on,
         ),
     )
     await message.answer(
@@ -177,11 +184,13 @@ async def cb_norin_toggle_auto(cb: CallbackQuery) -> None:
         cur = await get_app_setting(db, "norin_group_auto_read", "on")
         cur_on = (cur or "on").strip().lower() != "off"
         await set_app_setting(db, "norin_group_auto_read", "off" if cur_on else "on")
-    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on = await _load_norin_state()
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on = await _load_norin_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
+            _render_norin_prompt_text(
+                grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on
+            ),
             parse_mode="HTML",
             reply_markup=norin_home_kb(
                 is_admin=True,
@@ -192,6 +201,7 @@ async def cb_norin_toggle_auto(cb: CallbackQuery) -> None:
                 bot_username=username,
                 excel_enabled=excel_on,
                 text_enabled=text_on,
+                barcode_enabled=barcode_on,
             ),
         )
     await cb.answer(
@@ -215,11 +225,13 @@ async def cb_norin_toggle_text(cb: CallbackQuery) -> None:
             )
             return
         await set_app_setting(db, "norin_text_enabled", "off" if cur_txt else "on")
-    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on = await _load_norin_state()
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on = await _load_norin_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
+            _render_norin_prompt_text(
+                grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on
+            ),
             parse_mode="HTML",
             reply_markup=norin_home_kb(
                 is_admin=True,
@@ -230,6 +242,7 @@ async def cb_norin_toggle_text(cb: CallbackQuery) -> None:
                 bot_username=username,
                 excel_enabled=excel_on,
                 text_enabled=text_on,
+                barcode_enabled=barcode_on,
             ),
         )
     await cb.answer(
@@ -253,11 +266,13 @@ async def cb_norin_toggle_excel(cb: CallbackQuery) -> None:
             )
             return
         await set_app_setting(db, "norin_excel_enabled", "off" if cur_xls else "on")
-    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on = await _load_norin_state()
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on = await _load_norin_state()
     username = await get_bot_username(cb.bot)
     with suppress(Exception):
         await cb.message.edit_text(
-            _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
+            _render_norin_prompt_text(
+                grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on
+            ),
             parse_mode="HTML",
             reply_markup=norin_home_kb(
                 is_admin=True,
@@ -268,12 +283,47 @@ async def cb_norin_toggle_excel(cb: CallbackQuery) -> None:
                 bot_username=username,
                 excel_enabled=excel_on,
                 text_enabled=text_on,
+                barcode_enabled=barcode_on,
             ),
         )
     await cb.answer(
         "🟢 Norin Excel (.xlsx) YOQILDI!"
         if excel_on
         else "🔴 Norin Excel (.xlsx) O'CHIRILDI (faqat Matn)!"
+    )
+
+
+@router.callback_query(F.data == "norin:toggle_barcode")
+async def cb_norin_toggle_barcode(cb: CallbackQuery) -> None:
+    if await deny_if_unauthorized(cb, ("admin",)):
+        return
+    async with async_session_maker() as db:
+        cur_bc = (await get_app_setting(db, "norin_barcode_enabled", "off") or "off").strip().lower() == "on"
+        await set_app_setting(db, "norin_barcode_enabled", "off" if cur_bc else "on")
+    grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on = await _load_norin_state()
+    username = await get_bot_username(cb.bot)
+    with suppress(Exception):
+        await cb.message.edit_text(
+            _render_norin_prompt_text(
+                grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on
+            ),
+            parse_mode="HTML",
+            reply_markup=norin_home_kb(
+                is_admin=True,
+                group_bound=bound,
+                auto_read_on=auto_on,
+                ot_cost=ot_cost,
+                mol_cost=mol_cost,
+                bot_username=username,
+                excel_enabled=excel_on,
+                text_enabled=text_on,
+                barcode_enabled=barcode_on,
+            ),
+        )
+    await cb.answer(
+        "🟢 Norin Excel Barcode YOQILDI (to'ldiriladi)!"
+        if barcode_on
+        else "⚪ Norin Excel Barcode O'CHIRILDI (bo'sh chiqadi)!"
     )
 
 
@@ -312,12 +362,14 @@ async def process_norin_cost_input(message: Message, state: FSMContext) -> None:
         ot_cost, mol_cost = await set_norin_cost_price(db, kind, parsed)
 
     await state.set_state(NorinStates.waiting_norin_photo)
-    grp_title, bound, auto_on, _, _, excel_on, text_on = await _load_norin_state()
+    grp_title, bound, auto_on, _, _, excel_on, text_on, barcode_on = await _load_norin_state()
     username = await get_bot_username(message.bot)
     lbl = "Norin ot go'shti" if kind == "ot" else "Norin mol go'shti"
     await message.answer(
         f"✅ <b>{lbl}</b> kelish tani <b>{format_uzs(parsed)} so'm/kg</b> qilib saqlandi!\n\n"
-        + _render_norin_prompt_text(grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on),
+        + _render_norin_prompt_text(
+            grp_title, bound, auto_on, ot_cost, mol_cost, excel_on, text_on, barcode_on
+        ),
         parse_mode="HTML",
         reply_markup=norin_home_kb(
             is_admin=True,
@@ -328,6 +380,7 @@ async def process_norin_cost_input(message: Message, state: FSMContext) -> None:
             bot_username=username,
             excel_enabled=excel_on,
             text_enabled=text_on,
+            barcode_enabled=barcode_on,
         ),
     )
 
@@ -397,13 +450,16 @@ async def _process_norin_messages(
 
     excel_on = False
     text_on = True
+    barcode_on = False
     try:
         async with async_session_maker() as db:
             ot_cost, mol_cost = await get_norin_cost_prices(db)
             excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
             text_val = await get_app_setting(db, "norin_text_enabled", "on")
+            bc_val = await get_app_setting(db, "norin_barcode_enabled", "off")
             excel_on = (excel_val or "off").strip().lower() == "on"
             text_on = (text_val or "on").strip().lower() != "off"
+            barcode_on = (bc_val or "off").strip().lower() == "on"
 
         for msg in messages:
             fid = _extract_file_id(msg)
@@ -466,7 +522,9 @@ async def _process_norin_messages(
     doc = None
     caption = ""
     if excel_on:
-        xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, batch_res)
+        xlsx_bytes = await asyncio.to_thread(
+            build_norin_prixod_excel, batch_res, include_barcode=barcode_on
+        )
         fname = f"Norin_Prixod_{batch_res.report_date}.xlsx"
         doc = BufferedInputFile(xlsx_bytes, filename=fname)
         caption = (
@@ -621,8 +679,10 @@ async def cb_norin_recalc(callback: CallbackQuery) -> None:
             ot_cost, mol_cost = await get_norin_cost_prices(db)
             excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
             text_val = await get_app_setting(db, "norin_text_enabled", "on")
+            bc_val = await get_app_setting(db, "norin_barcode_enabled", "off")
         excel_on = (excel_val or "off").strip().lower() == "on"
         text_on = (text_val or "on").strip().lower() != "off"
+        barcode_on = (bc_val or "off").strip().lower() == "on"
 
         batch_stickers: List[NorinStickerItem] = []
         all_warnings: List[str] = []
@@ -665,7 +725,9 @@ async def cb_norin_recalc(callback: CallbackQuery) -> None:
             with suppress(Exception):
                 await msg.edit_text(new_html, parse_mode="HTML", reply_markup=recalc_kb)
         if excel_on and orig is not None:
-            xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, res)
+            xlsx_bytes = await asyncio.to_thread(
+                build_norin_prixod_excel, res, include_barcode=barcode_on
+            )
             fname = f"Norin_Prixod_{res.report_date}.xlsx"
             doc = BufferedInputFile(xlsx_bytes, filename=fname)
             caption = (

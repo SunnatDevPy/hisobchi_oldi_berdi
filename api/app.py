@@ -2753,6 +2753,9 @@ def create_api_app() -> FastAPI:
             qassob_text = await get_app_setting(db, "qassob_text_enabled", "on")
             norin_text = await get_app_setting(db, "norin_text_enabled", "on")
             ombor_text = await get_app_setting(db, "ombor_text_enabled", "on")
+            qassob_barcode = await get_app_setting(db, "qassob_barcode_enabled", "off")
+            norin_barcode = await get_app_setting(db, "norin_barcode_enabled", "off")
+            ombor_barcode = await get_app_setting(db, "ombor_barcode_enabled", "off")
             from services.norin_prixod import get_norin_cost_prices
 
             norin_ot_cost, norin_mol_cost = await get_norin_cost_prices(db)
@@ -2817,6 +2820,9 @@ def create_api_app() -> FastAPI:
                 "qassob_text_enabled": (qassob_text or "on").strip().lower() != "off",
                 "norin_text_enabled": (norin_text or "on").strip().lower() != "off",
                 "ombor_text_enabled": (ombor_text or "on").strip().lower() != "off",
+                "qassob_barcode_enabled": (qassob_barcode or "off").strip().lower() == "on",
+                "norin_barcode_enabled": (norin_barcode or "off").strip().lower() == "on",
+                "ombor_barcode_enabled": (ombor_barcode or "off").strip().lower() == "on",
                 "norin_ot_cost": norin_ot_cost,
                 "norin_mol_cost": norin_mol_cost,
             },
@@ -3001,6 +3007,13 @@ def create_api_app() -> FastAPI:
                     await set_app_setting(db, f"{prefix}_excel_enabled", "on" if next_xls else "off")
                 if txt_req is not None:
                     await set_app_setting(db, f"{prefix}_text_enabled", "on" if next_txt else "off")
+            for prefix, bc_req in (
+                ("qassob", payload.qassob_barcode_enabled),
+                ("norin", payload.norin_barcode_enabled),
+                ("ombor", payload.ombor_barcode_enabled),
+            ):
+                if bc_req is not None:
+                    await set_app_setting(db, f"{prefix}_barcode_enabled", "on" if bc_req else "off")
             if payload.norin_ot_cost is not None or payload.norin_mol_cost is not None:
                 from services.norin_prixod import set_norin_cost_price
 
@@ -3040,8 +3053,10 @@ def create_api_app() -> FastAPI:
         async with async_session_maker() as db:
             excel_val = await get_app_setting(db, "qassob_excel_enabled", "on")
             text_val = await get_app_setting(db, "qassob_text_enabled", "on")
+            bc_val = await get_app_setting(db, "qassob_barcode_enabled", "off")
         excel_on = (excel_val or "on").strip().lower() != "off"
         text_on = (text_val or "on").strip().lower() != "off"
+        barcode_on = (bc_val or "off").strip().lower() == "on"
         if not text_on and not excel_on:
             text_on = True
         fname = f"Qassob_Prixod_{result.report_date}.xlsx"
@@ -3057,7 +3072,9 @@ def create_api_app() -> FastAPI:
                     if text_on:
                         await bot.send_message(user.user_id, written_html, parse_mode="HTML")
                     if excel_on:
-                        xlsx_bytes = await asyncio.to_thread(build_qassob_prixod_excel, result)
+                        xlsx_bytes = await asyncio.to_thread(
+                            build_qassob_prixod_excel, result, include_barcode=barcode_on
+                        )
                         await bot.send_document(
                             user.user_id,
                             BufferedInputFile(xlsx_bytes, filename=fname),
@@ -3177,8 +3194,10 @@ def create_api_app() -> FastAPI:
             ot_cost, mol_cost = await get_norin_cost_prices(db)
             excel_val = await get_app_setting(db, "norin_excel_enabled", "off")
             text_val = await get_app_setting(db, "norin_text_enabled", "on")
+            bc_val = await get_app_setting(db, "norin_barcode_enabled", "off")
         excel_on = (excel_val or "off").strip().lower() == "on"
         text_on = (text_val or "on").strip().lower() != "off"
+        barcode_on = (bc_val or "off").strip().lower() == "on"
         if not text_on and not excel_on:
             text_on = True
 
@@ -3201,7 +3220,9 @@ def create_api_app() -> FastAPI:
                     if text_on:
                         await bot.send_message(user.user_id, written_html, parse_mode="HTML")
                     if excel_on:
-                        xlsx_bytes = await asyncio.to_thread(build_norin_prixod_excel, result)
+                        xlsx_bytes = await asyncio.to_thread(
+                            build_norin_prixod_excel, result, include_barcode=barcode_on
+                        )
                         await bot.send_document(
                             user.user_id,
                             BufferedInputFile(xlsx_bytes, filename=fname),
@@ -3279,8 +3300,10 @@ def create_api_app() -> FastAPI:
         async with async_session_maker() as db:
             excel_val = await get_app_setting(db, "ombor_excel_enabled", "on")
             text_val = await get_app_setting(db, "ombor_text_enabled", "on")
+            bc_val = await get_app_setting(db, "ombor_barcode_enabled", "off")
         excel_on = (excel_val or "on").strip().lower() != "off"
         text_on = (text_val or "on").strip().lower() != "off"
+        barcode_on = (bc_val or "off").strip().lower() == "on"
         if not text_on and not excel_on:
             text_on = True
         inv_tag = f"_{result.invoice_number}" if result.invoice_number else ""
@@ -3296,7 +3319,9 @@ def create_api_app() -> FastAPI:
                     if text_on:
                         await bot.send_message(user.user_id, written_html, parse_mode="HTML")
                     if excel_on:
-                        xlsx_bytes = await asyncio.to_thread(build_ombor_prixod_excel, result)
+                        xlsx_bytes = await asyncio.to_thread(
+                            build_ombor_prixod_excel, result, include_barcode=barcode_on
+                        )
                         await bot.send_document(
                             user.user_id,
                             BufferedInputFile(xlsx_bytes, filename=fname),

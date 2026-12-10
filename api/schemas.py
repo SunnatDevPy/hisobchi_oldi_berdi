@@ -254,6 +254,9 @@ class BotPrefsUpdateRequest(BaseModel):
     qassob_text_enabled: Optional[bool] = None
     norin_text_enabled: Optional[bool] = None
     ombor_text_enabled: Optional[bool] = None
+    qassob_barcode_enabled: Optional[bool] = None
+    norin_barcode_enabled: Optional[bool] = None
+    ombor_barcode_enabled: Optional[bool] = None
     norin_ot_cost: Optional[float] = Field(default=None, gt=0)
     norin_mol_cost: Optional[float] = Field(default=None, gt=0)
 

@@ -1755,6 +1755,9 @@ class HisobchiApiClient {
     bool? qassobTextEnabled,
     bool? norinTextEnabled,
     bool? omborTextEnabled,
+    bool? qassobBarcodeEnabled,
+    bool? norinBarcodeEnabled,
+    bool? omborBarcodeEnabled,
     double? norinOtCost,
     double? norinMolCost,
   }) async {
@@ -1786,6 +1789,12 @@ class HisobchiApiClient {
               'norin_text_enabled': norinTextEnabled,
             if (omborTextEnabled != null)
               'ombor_text_enabled': omborTextEnabled,
+            if (qassobBarcodeEnabled != null)
+              'qassob_barcode_enabled': qassobBarcodeEnabled,
+            if (norinBarcodeEnabled != null)
+              'norin_barcode_enabled': norinBarcodeEnabled,
+            if (omborBarcodeEnabled != null)
+              'ombor_barcode_enabled': omborBarcodeEnabled,
             if (norinOtCost != null) 'norin_ot_cost': norinOtCost,
             if (norinMolCost != null) 'norin_mol_cost': norinMolCost,
           }),

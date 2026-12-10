@@ -793,6 +793,7 @@ def build_qassob_prixod_excel(
     order_number: Optional[str] = None,
     recipient: str = "IFTIQOR 80",
     supplier: str = "QASSOB",
+    include_barcode: bool = False,
 ) -> bytes:
     """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | O'lchovBirlik | Barcode | Narxi | KelishNarxi | Soni)."""
     wb = Workbook()
@@ -830,9 +831,12 @@ def build_qassob_prixod_excel(
 
         ws.cell(row_idx, 2, unit_val).font = font_cell
 
-        c_bc = ws.cell(row_idx, 3, _barcode_cell_value(it.sku))
-        c_bc.font = font_cell
-        c_bc.number_format = "0"
+        if include_barcode:
+            c_bc = ws.cell(row_idx, 3, _barcode_cell_value(it.sku))
+            c_bc.font = font_cell
+            c_bc.number_format = "0"
+        else:
+            ws.cell(row_idx, 3, "").font = font_cell
 
         c_price = ws.cell(row_idx, 4, _num_or_int(it.sale_price))
         c_price.font = font_cell

@@ -892,7 +892,10 @@ OMBOR_SKU_BARCODES: Dict[str, str] = {
 }
 
 
-def build_ombor_prixod_excel(result: OmborPrixodResult) -> bytes:
+def build_ombor_prixod_excel(
+    result: OmborPrixodResult,
+    include_barcode: bool = False,
+) -> bytes:
     """Build 1-to-1 single-sheet YesPOS import .xlsx (Nomi | O'lchovBirlik | Barcode | Narxi | KelishNarxi | Soni)."""
     wb = Workbook()
     ws = wb.active
@@ -928,9 +931,12 @@ def build_ombor_prixod_excel(result: OmborPrixodResult) -> bytes:
 
         ws.cell(row_idx, 2, "Dona" if it.unit == "Dona" else "Kg").font = font_cell
 
-        c_bc = ws.cell(row_idx, 3, _barcode_cell_value(it.sku))
-        c_bc.font = font_cell
-        c_bc.number_format = "0"
+        if include_barcode:
+            c_bc = ws.cell(row_idx, 3, _barcode_cell_value(it.sku))
+            c_bc.font = font_cell
+            c_bc.number_format = "0"
+        else:
+            ws.cell(row_idx, 3, "").font = font_cell
 
         c_price = ws.cell(row_idx, 4, _num_or_int(it.sale_price))
         c_price.font = font_cell

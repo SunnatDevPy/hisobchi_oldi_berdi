@@ -1207,6 +1207,7 @@ def qassob_home_kb(
     bot_username: str = "hisobchi_my_own_bot",
     excel_enabled: bool = True,
     text_enabled: bool = True,
+    barcode_enabled: bool = False,
 ) -> InlineKeyboardMarkup:
     """Inline controls on the 🥩 Qassob Prixod prompt screen."""
     rows: list[list[InlineKeyboardButton]] = []
@@ -1227,6 +1228,14 @@ def qassob_home_kb(
                     text="🟢 Excel: YOQ" if excel_enabled else "🔴 Excel: O'CHIQ",
                     callback_data="qassob:toggle_excel",
                 ),
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🟢 Excel Barcode: YOQ" if barcode_enabled else "⚪ Excel Barcode: BO'SH",
+                    callback_data="qassob:toggle_barcode",
+                )
             ]
         )
         if not group_bound:
@@ -1257,6 +1266,7 @@ def ombor_home_kb(
     bot_username: str = "hisobchi_my_own_bot",
     excel_enabled: bool = True,
     text_enabled: bool = True,
+    barcode_enabled: bool = False,
 ) -> InlineKeyboardMarkup:
     """Inline controls on the 📦 Ombor Rulet prompt screen."""
     rows: list[list[InlineKeyboardButton]] = []
@@ -1277,6 +1287,14 @@ def ombor_home_kb(
                     text="🟢 Excel: YOQ" if excel_enabled else "🔴 Excel: O'CHIQ",
                     callback_data="ombor:toggle_excel",
                 ),
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🟢 Excel Barcode: YOQ" if barcode_enabled else "⚪ Excel Barcode: BO'SH",
+                    callback_data="ombor:toggle_barcode",
+                )
             ]
         )
         if not group_bound:
@@ -1309,8 +1327,9 @@ def norin_home_kb(
     bot_username: str = "hisobchi_my_own_bot",
     excel_enabled: bool = False,
     text_enabled: bool = True,
+    barcode_enabled: bool = False,
 ) -> InlineKeyboardMarkup:
-    """Inline controls on the 🍜 Norin Prixod prompt screen (price edit + group/text/excel toggles)."""
+    """Inline controls on the 🍜 Norin Prixod prompt screen (price edit + group/text/excel/barcode toggles)."""
     rows: list[list[InlineKeyboardButton]] = []
     if is_admin:
         rows.append(
@@ -1341,6 +1360,14 @@ def norin_home_kb(
                     text="🟢 Excel: YOQ" if excel_enabled else "🔴 Excel: O'CHIQ",
                     callback_data="norin:toggle_excel",
                 ),
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🟢 Excel Barcode: YOQ" if barcode_enabled else "⚪ Excel Barcode: BO'SH",
+                    callback_data="norin:toggle_barcode",
+                )
             ]
         )
         if not group_bound:
