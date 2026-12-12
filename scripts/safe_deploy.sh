@@ -127,6 +127,7 @@ if [[ "${HEALTHY}" -ne 1 ]]; then
   exit 1
 fi
 
-# Step 5: Cleanup dangling images
+# Step 5: Cleanup dangling images & old Docker build cache (keep max 1 GB)
 docker image prune -f >/dev/null 2>&1 || true
+docker builder prune -f --keep-storage=1GB >/dev/null 2>&1 || true
 echo "[deploy] SUCCESS: ${PREV_SHA:0:7} -> ${NEW_SHA:0:7} is LIVE and healthy!"
