@@ -1,9 +1,33 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
+import 'barcode_scanner_dialog.dart';
+
+const String _kLocalCatalogKey = 'hisobchi_local_yespos_catalog_v1';
+const String _kLocalCatalogSyncedKey = 'hisobchi_local_yespos_synced_at_v1';
+
+String _normSearch(String s) {
+  const cyr = {
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'yo',
+    'ж': 'j', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm',
+    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
+    'ф': 'f', 'х': 'x', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sh', 'ъ': '',
+    'ы': 'i', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya', 'ў': 'o', 'қ': 'q',
+    'ғ': 'g', 'ҳ': 'h', '’': "'", '‘': "'", '`': "'",
+  };
+  final low = s.toLowerCase().trim();
+  final buf = StringBuffer();
+  for (var i = 0; i < low.length; i++) {
+    final ch = low[i];
+    buf.write(cyr[ch] ?? ch);
+  }
+  return buf.toString();
+}
 
 class PriceLabelPrintSheet extends StatefulWidget {
   final HisobchiApiClient api;
@@ -52,12 +76,14 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
 
   bool _loading = true;
   bool _sending = false;
-  bool _searching = false;
+  bool _syncingCatalog = false;
 
   List<Map<String, dynamic>> _stations = const [];
   List<Map<String, dynamic>> _templates = const [];
   List<Map<String, dynamic>> _jobs = const [];
+  List<Map<String, dynamic>> _allCatalog = const [];
   List<Map<String, dynamic>> _products = const [];
+  String _catalogSyncedAt = '';
 
   int? _selectedStationId;
   String _selectedPrinter = '';
@@ -95,23 +121,152 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
     return null;
   }
 
+  Future<void> _loadLocalCatalogFromPhone() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kLocalCatalogKey);
+    final synced = prefs.getString(_kLocalCatalogSyncedKey) ?? '';
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          final items = decoded.whereType<Map<String, dynamic>>().toList();
+          _allCatalog = items;
+          _catalogSyncedAt = synced;
+          _products = _filterLocalCatalog(_searchCtrl.text);
+          return;
+        }
+      } catch (_) {}
+    }
+    _allCatalog = const [];
+    _catalogSyncedAt = '';
+    _products = const [];
+  }
+
+  Future<void> _syncCatalogToPhone({bool forceServerRefresh = true, bool silent = false}) async {
+    if (_syncingCatalog) return;
+    if (mounted) setState(() => _syncingCatalog = true);
+    try {
+      final data = await widget.api.getYesposCatalogDump(refresh: forceServerRefresh);
+      final items = ((data['items'] as List?) ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList();
+      final now = DateTime.now();
+      final stamp =
+          '${now.day.toString().padLeft(2, '0')}.${now.month.toString().padLeft(2, '0')} '
+          '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+      final syncedAt = (data['synced_at'] ?? '').toString().trim().isNotEmpty
+          ? (data['synced_at'] ?? '').toString().trim()
+          : stamp;
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kLocalCatalogKey, jsonEncode(items));
+      await prefs.setString(_kLocalCatalogSyncedKey, syncedAt);
+
+      if (!mounted) return;
+      setState(() {
+        _allCatalog = items;
+        _catalogSyncedAt = syncedAt;
+        _products = _filterLocalCatalog(_searchCtrl.text);
+        _syncingCatalog = false;
+      });
+      if (!silent) {
+        widget.showSnack('✅ ${items.length} ta mahsulot telefon xotirasiga saqlandi!');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _syncingCatalog = false);
+      if (!silent) {
+        widget.showSnack('Yangilashda xato: $e', isError: true);
+      }
+    }
+  }
+
+  List<Map<String, dynamic>> _filterLocalCatalog(String rawQuery) {
+    final q = rawQuery.trim();
+    if (q.isEmpty) {
+      return _allCatalog.take(40).toList();
+    }
+    final qLow = q.toLowerCase();
+    final qNorm = _normSearch(q);
+    final qDigits = q.replaceAll(RegExp(r'\D'), '');
+    // Smart scale EAN-13 barcode (e.g. 2100026005304 -> PLU 0026 / 26)
+    String? scalePlu4;
+    String? scalePluTrim;
+    if (qDigits.length == 13 && (qDigits.startsWith('20') || qDigits.startsWith('21') || qDigits.startsWith('22'))) {
+      scalePlu4 = qDigits.substring(3, 7);
+      scalePluTrim = scalePlu4.replaceFirst(RegExp(r'^0+'), '');
+    }
+
+    final exactMatches = <Map<String, dynamic>>[];
+    final partialMatches = <Map<String, dynamic>>[];
+
+    for (final p in _allCatalog) {
+      final sku = (p['sku'] ?? '').toString().trim().toLowerCase();
+      final bc = (p['barcode'] ?? '').toString().trim().toLowerCase();
+      final bcs = ((p['barcodes'] as List?) ?? const [])
+          .map((e) => e.toString().trim().toLowerCase())
+          .toList();
+      final allCodes = <String>[if (bc.isNotEmpty) bc, if (sku.isNotEmpty) sku, ...bcs];
+
+      // 1. Exact barcode / SKU / scale PLU match goes straight to the top
+      final isExact = allCodes.any((c) =>
+          c == qLow ||
+          (qDigits.isNotEmpty && c == qDigits) ||
+          (scalePlu4 != null && (c == scalePlu4 || c == scalePluTrim)));
+      if (isExact) {
+        exactMatches.add(p);
+        continue;
+      }
+
+      // 2. Partial barcode / SKU / name match (Latin & Cyrillic)
+      if (allCodes.any((c) => c.contains(qLow))) {
+        partialMatches.add(p);
+        continue;
+      }
+      final name = (p['name'] ?? '').toString();
+      if (name.toLowerCase().contains(qLow) || _normSearch(name).contains(qNorm)) {
+        partialMatches.add(p);
+      }
+    }
+
+    return [...exactMatches, ...partialMatches].take(40).toList();
+  }
+
+  Future<void> _openBarcodeScanner() async {
+    final scanned = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => const BarcodeScannerDialog(),
+      ),
+    );
+    if (!mounted || scanned == null || scanned.trim().isEmpty) return;
+    final code = scanned.trim();
+    _searchCtrl.text = code;
+    final found = _filterLocalCatalog(code);
+    setState(() => _products = found);
+    if (found.isEmpty) {
+      widget.showSnack('Shtrix-kod ($code) bo‘yicha mahsulot topilmadi', isError: true);
+    } else if (found.length == 1) {
+      _addProductToQueue(found.first);
+      widget.showSnack('✅ Topildi va qo‘shildi: ${found.first['name']}');
+    } else {
+      widget.showSnack('🔎 ${found.length} ta mahsulot topildi ($code)');
+    }
+  }
+
   Future<void> _loadInitial() async {
     setState(() => _loading = true);
     try {
+      await _loadLocalCatalogFromPhone();
       final results = await Future.wait([
         widget.api.getPrintStations(),
         widget.api.getPrintTemplates(),
         widget.api.getPrintJobs(limit: 12),
-        widget.api.getYesposProducts(limit: 40),
       ]);
       if (!mounted) return;
-      final stations = results[0] as List<Map<String, dynamic>>;
-      final templates = results[1] as List<Map<String, dynamic>>;
-      final jobs = results[2] as List<Map<String, dynamic>>;
-      final prodMap = results[3] as Map<String, dynamic>;
-      final products = ((prodMap['items'] as List?) ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .toList();
+      final stations = results[0];
+      final templates = results[1];
+      final jobs = results[2];
 
       int? stId = _selectedStationId;
       String printer = _selectedPrinter;
@@ -128,11 +283,14 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
         _stations = stations;
         _templates = templates;
         _jobs = jobs;
-        _products = products;
         _selectedStationId = stId;
         _selectedPrinter = printer;
         _loading = false;
       });
+      // First time ever when phone local DB is empty: populate once quietly
+      if (_allCatalog.isEmpty) {
+        await _syncCatalogToPhone(forceServerRefresh: false, silent: true);
+      }
       _refreshPreview();
     } catch (e) {
       if (!mounted) return;
@@ -175,21 +333,11 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
 
   void _onSearchChanged(String q) {
     _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 280), () async {
+    _searchDebounce = Timer(const Duration(milliseconds: 80), () {
       if (!mounted) return;
-      setState(() => _searching = true);
-      try {
-        final data = await widget.api.getYesposProducts(q: q, limit: 40);
-        if (!mounted) return;
-        setState(() {
-          _products = ((data['items'] as List?) ?? const [])
-              .whereType<Map<String, dynamic>>()
-              .toList();
-          _searching = false;
-        });
-      } catch (_) {
-        if (mounted) setState(() => _searching = false);
-      }
+      setState(() {
+        _products = _filterLocalCatalog(q);
+      });
     });
   }
 
@@ -925,7 +1073,7 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                           const SizedBox(height: 10),
                         ],
 
-                        // 4. YesPOS Product Search & Picker
+                        // 4. Local Phone YesPOS Catalog Search + Barcode Scanner + Manual Sync
                         Card(
                           child: Padding(
                             padding: const EdgeInsets.all(12),
@@ -934,56 +1082,87 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                               children: [
                                 Row(
                                   children: [
-                                    const Expanded(
-                                      child: Text(
-                                        '📦 YesPOS mahsulotlardan tanlash',
-                                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '📦 Mahsulotlar (${_allCatalog.length} ta)',
+                                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                          ),
+                                          Text(
+                                            _catalogSyncedAt.isNotEmpty
+                                                ? 'Telefon bazasida • $_catalogSyncedAt'
+                                                : 'Telefon bazasi bo‘sh — Yangilash bosing',
+                                            style: const TextStyle(fontSize: 11.5, color: Colors.grey),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                     TextButton.icon(
+                                      onPressed: _syncingCatalog
+                                          ? null
+                                          : () => _syncCatalogToPhone(forceServerRefresh: true),
+                                      icon: _syncingCatalog
+                                          ? const SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(strokeWidth: 2),
+                                            )
+                                          : const Icon(Icons.sync_rounded, size: 17),
+                                      label: Text(_syncingCatalog ? '...' : 'Yangilash'),
+                                    ),
+                                    TextButton.icon(
                                       onPressed: _showManualItemDialog,
-                                      icon: const Icon(Icons.edit_note_rounded, size: 18),
+                                      icon: const Icon(Icons.edit_note_rounded, size: 17),
                                       label: const Text("Qo'lda"),
                                     ),
                                   ],
                                 ),
                                 const SizedBox(height: 6),
-                                TextField(
-                                  controller: _searchCtrl,
-                                  onChanged: _onSearchChanged,
-                                  decoration: InputDecoration(
-                                    hintText: 'Nomi, artikul yoki shtrix-kod bo‘yicha qidirish...',
-                                    prefixIcon: const Icon(Icons.search_rounded),
-                                    suffixIcon: _searching
-                                        ? const Padding(
-                                            padding: EdgeInsets.all(12),
-                                            child: SizedBox(
-                                              width: 16,
-                                              height: 16,
-                                              child: CircularProgressIndicator(strokeWidth: 2),
-                                            ),
-                                          )
-                                        : (_searchCtrl.text.isNotEmpty
-                                            ? IconButton(
-                                                icon: const Icon(Icons.clear_rounded),
-                                                onPressed: () {
-                                                  _searchCtrl.clear();
-                                                  _onSearchChanged('');
-                                                },
-                                              )
-                                            : null),
-                                    isDense: true,
-                                    border: const OutlineInputBorder(),
-                                  ),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextField(
+                                        controller: _searchCtrl,
+                                        onChanged: _onSearchChanged,
+                                        decoration: InputDecoration(
+                                          hintText: 'Nomi, artikul yoki shtrix-kod...',
+                                          prefixIcon: const Icon(Icons.search_rounded),
+                                          suffixIcon: _searchCtrl.text.isNotEmpty
+                                              ? IconButton(
+                                                  icon: const Icon(Icons.clear_rounded),
+                                                  onPressed: () {
+                                                    _searchCtrl.clear();
+                                                    _onSearchChanged('');
+                                                  },
+                                                )
+                                              : null,
+                                          isDense: true,
+                                          border: const OutlineInputBorder(),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    FilledButton.tonal(
+                                      onPressed: _openBarcodeScanner,
+                                      style: FilledButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                                      ),
+                                      child: const Icon(Icons.qr_code_scanner_rounded, size: 22),
+                                    ),
+                                  ],
                                 ),
                                 const SizedBox(height: 8),
                                 if (_products.isEmpty)
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(vertical: 16),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 16),
                                     child: Text(
-                                      'Mahsulot topilmadi',
+                                      _allCatalog.isEmpty
+                                          ? 'Mahsulotlarni yuklash uchun tepadan "Yangilash" tugmasini bosing'
+                                          : 'Mahsulot topilmadi',
                                       textAlign: TextAlign.center,
-                                      style: TextStyle(color: Colors.grey),
+                                      style: const TextStyle(color: Colors.grey),
                                     ),
                                   )
                                 else
@@ -999,7 +1178,8 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                                       ),
                                       subtitle: Text(
                                         "${_fmtSum(((p['price'] ?? 0) as num?) ?? 0)} so'm"
-                                        "${(p['sku'] ?? '').toString().isNotEmpty ? ' • Art: ${p['sku']}' : ''}",
+                                        "${(p['sku'] ?? '').toString().isNotEmpty ? ' • Art: ${p['sku']}' : ''}"
+                                        "${(p['barcode'] ?? '').toString().isNotEmpty && p['barcode'] != p['sku'] ? ' • BC: ${p['barcode']}' : ''}",
                                       ),
                                       trailing: IconButton(
                                         icon: const Icon(Icons.add_box_rounded),

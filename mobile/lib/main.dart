@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_client.dart';
+import 'barcode_scanner_dialog.dart';
 import 'custom_camera.dart';
 import 'offline_sync.dart';
 import 'platform_bridge.dart';
@@ -15942,37 +15943,68 @@ class _YesPOSProductsSheetState extends State<YesPOSProductsSheet> {
               ),
               const SizedBox(height: 10),
 
-              // Search bar
-              TextField(
-                controller: _searchCtrl,
-                textInputAction: TextInputAction.search,
-                onChanged: _onSearchChanged,
-                onSubmitted: (_) {
-                  _debounce?.cancel();
-                  _loadProducts(reset: true);
-                },
-                decoration: InputDecoration(
-                  hintText: 'Qidiruv: nomi, artikul, barkod, MXIK...',
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: _searchCtrl.text.isNotEmpty
-                      ? IconButton(
-                          tooltip: 'Tozalash',
-                          icon: const Icon(Icons.close_rounded, size: 19),
-                          onPressed: () {
-                            _searchCtrl.clear();
-                            _debounce?.cancel();
-                            setState(() {});
-                            _loadProducts(reset: true);
-                          },
-                        )
-                      : null,
-                  isDense: true,
-                  filled: true,
-                  fillColor: isDark ? AppTokens.cardDark : Colors.white,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
+              // Search bar + Barcode Scanner
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      textInputAction: TextInputAction.search,
+                      onChanged: _onSearchChanged,
+                      onSubmitted: (_) {
+                        _debounce?.cancel();
+                        _loadProducts(reset: true);
+                      },
+                      decoration: InputDecoration(
+                        hintText: 'Qidiruv: nomi, artikul, barkod, MXIK...',
+                        prefixIcon: const Icon(Icons.search_rounded),
+                        suffixIcon: _searchCtrl.text.isNotEmpty
+                            ? IconButton(
+                                tooltip: 'Tozalash',
+                                icon: const Icon(Icons.close_rounded, size: 19),
+                                onPressed: () {
+                                  _searchCtrl.clear();
+                                  _debounce?.cancel();
+                                  setState(() {});
+                                  _loadProducts(reset: true);
+                                },
+                              )
+                            : null,
+                        isDense: true,
+                        filled: true,
+                        fillColor: isDark ? AppTokens.cardDark : Colors.white,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: () async {
+                      final scanned = await Navigator.of(context).push<String>(
+                        MaterialPageRoute(
+                          fullscreenDialog: true,
+                          builder: (_) => const BarcodeScannerDialog(),
+                        ),
+                      );
+                      if (!mounted || scanned == null || scanned.trim().isEmpty) {
+                        return;
+                      }
+                      _searchCtrl.text = scanned.trim();
+                      _debounce?.cancel();
+                      setState(() {});
+                      _loadProducts(reset: true);
+                    },
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 13,
+                      ),
+                    ),
+                    child: const Icon(Icons.qr_code_scanner_rounded, size: 22),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
 

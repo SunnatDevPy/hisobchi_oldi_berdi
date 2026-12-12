@@ -1,7 +1,7 @@
 ﻿name: hisobchi_app
 description: "Hisobchi РІР‚вЂќ Kunlik kassa va nakladnoy mobil ilovasi (Telegram bot bilan sinxron)."
 publish_to: 'none'
-version: 1.2.10+69
+version: 1.2.11+70
 
 environment:
   sdk: ^3.14.0
@@ -19,6 +19,7 @@ dependencies:
   camera: ^0.12.2
   sensors_plus: ^7.1.1
   image: ^4.13.1
+  mobile_scanner: ^6.0.7
 
 dev_dependencies:
   flutter_test:

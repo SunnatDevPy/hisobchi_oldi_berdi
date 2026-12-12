@@ -1668,6 +1668,20 @@ class HisobchiApiClient {
     return _decodeJson(res);
   }
 
+  Future<Map<String, dynamic>> getYesposCatalogDump({
+    bool refresh = false,
+  }) async {
+    final res = await _http
+        .get(
+          _uri('/yespos/products/catalog-dump', {
+            if (refresh) 'refresh': 'true',
+          }),
+          headers: _headers(),
+        )
+        .timeout(const Duration(seconds: 45));
+    return _decodeJson(res);
+  }
+
   Future<String> sendExcelToTelegram({
     required String reportType, // session | range | sverka
     int? sessionId,

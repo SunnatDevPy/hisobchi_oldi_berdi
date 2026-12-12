@@ -2625,6 +2625,42 @@ def create_api_app() -> FastAPI:
             limit=limit,
         )
 
+    @app.get("/yespos/products/catalog-dump")
+    async def dump_yespos_catalog_for_local_cache(
+        refresh: bool = Query(default=False),
+        _user: AuthenticatedUser = Depends(get_current_user),
+    ) -> dict:
+        """Return compact full YesPOS product list in a single GZip response for silent phone local caching."""
+        svc = get_yespos_catalog_service()
+        if svc.is_configured():
+            try:
+                await svc.ensure_loaded(force=refresh, wait_for_prices=refresh)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"YesPOS katalogini yangilab bo'lmadi: {exc}",
+                ) from exc
+        raw_items = list(getattr(svc, "_products", None) or [])
+        compact = [
+            {
+                "id": p.get("id"),
+                "name": str(p.get("name") or ""),
+                "price": float(p.get("price") or 0),
+                "sku": str(p.get("sku") or ""),
+                "barcode": str(p.get("barcode") or ""),
+                "barcodes": [str(b) for b in (p.get("barcodes") or []) if str(b).strip()],
+                "category_name": str(p.get("category_name") or ""),
+                "unit": str(p.get("unit") or ""),
+            }
+            for p in raw_items
+        ]
+        return {
+            "ok": True,
+            "total": len(compact),
+            "synced_at": getattr(svc, "_synced_at", "") or "",
+            "items": compact,
+        }
+
     @app.post("/yespos/products/sync")
     async def sync_yespos_products_endpoint(
         wait_for_prices: bool = Query(default=False),
