@@ -12,7 +12,7 @@ import secrets
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 
@@ -23,7 +23,7 @@ from api.auth import (
     get_current_user,
     require_write_user,
 )
-from config import get_settings
+from config import BASE_DIR, get_settings
 from database.crud import format_local_dt
 from database.models import PrintJob, PrintLabelTemplate, PrintPairCode, PrintStation
 import database.session as db_session_mod
@@ -39,6 +39,39 @@ logger = logging.getLogger("hisobot_api.print")
 
 _STATION_ONLINE_TTL_SEC = 30
 _PAIR_CODE_TTL_MIN = 15
+AGENT_EXE_PATH = BASE_DIR / "data" / "HisobchiPrintAgent.exe"
+AGENT_VERSION_PATH = BASE_DIR / "data" / "print_agent_version.json"
+
+
+def _read_agent_release_meta() -> Dict[str, Any]:
+    """Read print_agent_version.json and confirm HisobchiPrintAgent.exe exists."""
+    meta: Dict[str, Any] = {}
+    if AGENT_VERSION_PATH.is_file():
+        try:
+            raw = json.loads(AGENT_VERSION_PATH.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict):
+                meta = raw
+        except Exception:
+            meta = {}
+    has_exe = AGENT_EXE_PATH.is_file()
+    sha256 = str(meta.get("sha256") or "").strip().lower()
+    size_bytes = int(meta.get("size_bytes") or 0)
+    if has_exe:
+        st = AGENT_EXE_PATH.stat()
+        size_bytes = int(st.st_size)
+        if not sha256:
+            h = hashlib.sha256()
+            with AGENT_EXE_PATH.open("rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            sha256 = h.hexdigest()
+    return {
+        "available": bool(has_exe and sha256 and str(meta.get("version") or "").strip()),
+        "version": str(meta.get("version") or "").strip(),
+        "sha256": sha256,
+        "size_bytes": size_bytes,
+        "built_at": str(meta.get("built_at") or "").strip(),
+    }
 
 
 def _hash_token(raw: str) -> str:
@@ -733,5 +766,38 @@ def create_print_router() -> APIRouter:
                 st.last_seen_at = now
             await db.commit()
         return {"ok": True, "job_id": payload.job_id, "status": "done" if payload.ok else "error"}
+
+    @router.get("/agent/version")
+    async def agent_check_version(
+        _station: PrintStation = Depends(_get_agent_station),
+    ) -> dict:
+        meta = await asyncio.to_thread(_read_agent_release_meta)
+        return {"ok": True, **meta}
+
+    @router.get("/agent/download")
+    async def agent_download_exe(
+        _station: PrintStation = Depends(_get_agent_station),
+    ) -> FileResponse:
+        if not AGENT_EXE_PATH.is_file():
+            raise HTTPException(status_code=404, detail="Print Agent .exe serverda topilmadi")
+        return FileResponse(
+            path=AGENT_EXE_PATH,
+            filename="HisobchiPrintAgent.exe",
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    @router.get("/agent/installer")
+    async def user_download_agent_installer(
+        _user: AuthenticatedUser = Depends(require_write_user),
+    ) -> FileResponse:
+        if not AGENT_EXE_PATH.is_file():
+            raise HTTPException(status_code=404, detail="Print Agent .exe serverda topilmadi")
+        return FileResponse(
+            path=AGENT_EXE_PATH,
+            filename="HisobchiPrintAgent.exe",
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
     return router

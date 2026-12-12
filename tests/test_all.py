@@ -6168,7 +6168,78 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
                 assert r_cprev.status_code == 200 and r_cprev.content.startswith(b"\x89PNG")
                 r_cdel = await client.delete(f"/print/templates/{ctpl['id']}", headers=user_hdrs)
                 assert r_cdel.status_code == 200
+
+                # Print Agent auto-update release endpoints + SHA-256 verification
+                import hashlib
+                import json as _json
+                import api.print_routes as print_routes_mod
+
+                dummy_exe = tmp_path / "HisobchiPrintAgent.exe"
+                dummy_meta = tmp_path / "print_agent_version.json"
+                dummy_bytes = b"MZ" + b"HISOBCHI_AGENT_TEST_BINARY" * 64
+                dummy_sha = hashlib.sha256(dummy_bytes).hexdigest()
+                dummy_exe.write_bytes(dummy_bytes)
+                dummy_meta.write_text(
+                    _json.dumps({"version": "1.2.0", "sha256": dummy_sha, "built_at": "2026-12-12T00:00:00Z"}),
+                    encoding="utf-8",
+                )
+                monkeypatch.setattr(print_routes_mod, "AGENT_EXE_PATH", dummy_exe)
+                monkeypatch.setattr(print_routes_mod, "AGENT_VERSION_PATH", dummy_meta)
+
+                # Unauthenticated rejected
+                r_ver_unauth = await client.get("/print/agent/version")
+                assert r_ver_unauth.status_code == 401
+                r_dl_unauth = await client.get("/print/agent/download")
+                assert r_dl_unauth.status_code == 401
+
+                # Agent-authenticated version & download verified
+                r_ver = await client.get("/print/agent/version", headers=agent_hdrs)
+                assert r_ver.status_code == 200
+                ver_data = r_ver.json()
+                assert ver_data["available"] is True
+                assert ver_data["version"] == "1.2.0"
+                assert ver_data["sha256"] == dummy_sha
+                assert ver_data["size_bytes"] == len(dummy_bytes)
+
+                r_dl = await client.get("/print/agent/download", headers=agent_hdrs)
+                assert r_dl.status_code == 200
+                assert r_dl.content == dummy_bytes
+                assert hashlib.sha256(r_dl.content).hexdigest() == dummy_sha
+                assert r_dl.headers.get("x-content-type-options") == "nosniff"
+                assert "no-store" in r_dl.headers.get("cache-control", "")
+
+                # Admin installer download
+                r_inst = await client.get("/print/agent/installer", headers=user_hdrs)
+                assert r_inst.status_code == 200
+                assert r_inst.content == dummy_bytes
         finally:
             await eng.dispose()
 
     asyncio.run(scenario())
+
+
+def test_print_agent_security_helpers():
+    from print_agent import hisobchi_print_agent as agent_mod
+
+    assert agent_mod._parse_semver("1.2.0") > agent_mod._parse_semver("1.1.9")
+    assert agent_mod._parse_semver("1.2.0") == (1, 2, 0)
+    assert agent_mod._parse_semver("2.0") > agent_mod._parse_semver("1.9.9")
+
+    assert agent_mod._is_safe_update_url("https://hisobot.example.com") is True
+    assert agent_mod._is_safe_update_url("http://127.0.0.1:8080") is True
+    assert agent_mod._is_safe_update_url("http://localhost:8080") is True
+    assert agent_mod._is_safe_update_url("http://evil.example.com") is False
+    assert agent_mod._is_safe_update_url("ftp://example.com") is False
+
+    # Valid TSPL passes without error
+    agent_mod._validate_tspl_payload(b"SIZE 58 mm,40 mm\r\nCLS\r\nPRINT 1,1\r\n")
+
+    # Empty, non-TSPL, or oversized payloads raise ValueError
+    import pytest as _pytest
+
+    with _pytest.raises(ValueError):
+        agent_mod._validate_tspl_payload(b"")
+    with _pytest.raises(ValueError):
+        agent_mod._validate_tspl_payload(b"NOT_TSPL_PAYLOAD")
+    with _pytest.raises(ValueError):
+        agent_mod._validate_tspl_payload(b"SIZE 58 mm,40 mm\r\n" + b"A" * (agent_mod.MAX_TSPL_BYTES + 10))

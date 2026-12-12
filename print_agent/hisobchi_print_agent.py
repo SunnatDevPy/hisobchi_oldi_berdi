@@ -13,6 +13,8 @@ from __future__ import annotations
 import base64
 import ctypes
 from ctypes import wintypes
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -22,11 +24,13 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,10 +44,12 @@ except Exception:
     PilImageDraw = None  # type: ignore[assignment]
     _HAS_TRAY = False
 
-AGENT_VERSION = "1.1.0"
+AGENT_VERSION = "1.2.0"
 DEFAULT_SERVER_URL = "https://hisobchi.okaposai.uz"
 POLL_INTERVAL_SEC = 1.5
 HEARTBEAT_INTERVAL_SEC = 10.0
+UPDATE_CHECK_INTERVAL_SEC = 1800.0  # Check for new agent version every 30 min
+MAX_TSPL_BYTES = 4 * 1024 * 1024  # 4 MB safety cap
 
 
 def _config_path() -> Path:
@@ -349,6 +355,118 @@ def install_to_windows_user_profile() -> Tuple[str, bool]:
 # ---------------------------------------------------------------------------
 
 
+def _http_get_json(
+    base_url: str,
+    path: str,
+    agent_token: str = "",
+    timeout: float = 15.0,
+) -> Dict[str, Any]:
+    url = base_url.rstrip("/") + path
+    headers = {"Accept": "application/json"}
+    if agent_token:
+        headers["X-Print-Agent-Token"] = agent_token
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code}: {err_body}") from exc
+
+
+def _parse_semver(v: str) -> Tuple[int, ...]:
+    parts: List[int] = []
+    for tok in (v or "").strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in tok if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def _is_safe_update_url(base_url: str) -> bool:
+    parsed = urllib.parse.urlparse((base_url or "").strip())
+    if parsed.scheme == "https" and bool(parsed.netloc):
+        return True
+    if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"):
+        return True
+    return False
+
+
+def _validate_tspl_payload(raw_bytes: bytes) -> None:
+    if not raw_bytes:
+        raise ValueError("Bo'sh TSPL buyrug'i")
+    if len(raw_bytes) > MAX_TSPL_BYTES:
+        raise ValueError("TSPL ma'lumoti ruxsat etilgan hajmdan (4 MB) katta")
+    if not raw_bytes.startswith(b"SIZE "):
+        raise ValueError("Noto'g'ri TSPL formati (xavfsizlik filtri blokladi)")
+
+
+def download_and_verify_update(
+    base_url: str,
+    agent_token: str,
+    expected_sha256: str,
+    dest_path: Path,
+) -> None:
+    """Download updated EXE strictly over HTTPS and verify SHA-256 integrity before accepting."""
+    if not _is_safe_update_url(base_url):
+        raise RuntimeError("Avto-yangilanish faqat HTTPS serverdan ruxsat etiladi")
+    expected = (expected_sha256 or "").strip().lower()
+    if len(expected) != 64:
+        raise RuntimeError("Server SHA-256 imzosi yaroqsiz")
+
+    url = base_url.rstrip("/") + "/print/agent/download"
+    req = urllib.request.Request(
+        url,
+        headers={"X-Print-Agent-Token": agent_token},
+        method="GET",
+    )
+    hasher = hashlib.sha256()
+    tmp_path = dest_path.with_suffix(".tmp")
+    try:
+        with urllib.request.urlopen(req, timeout=90.0) as resp, tmp_path.open("wb") as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                out.write(chunk)
+        actual = hasher.hexdigest().lower()
+        if not hmac.compare_digest(actual, expected):
+            tmp_path.unlink(missing_ok=True)
+            raise RuntimeError("SHA-256 tekshiruvi mos kelmadi — yangilanish bekor qilindi!")
+        tmp_path.replace(dest_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def launch_self_replace_and_restart(new_exe: Path) -> None:
+    """Spawn a hidden self-deleting Windows CMD helper to swap the frozen EXE and relaunch --background."""
+    cur_exe = Path(sys.executable).resolve()
+    new_resolved = new_exe.resolve()
+    cmd_file = Path(tempfile.gettempdir()) / f"hisobchi_update_{os.getpid()}.cmd"
+    script = (
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "timeout /t 2 /nobreak >nul\r\n"
+        "for /L %%i in (1,1,12) do (\r\n"
+        f'  move /Y "{new_resolved}" "{cur_exe}" >nul 2>&1 && goto :launch\r\n'
+        "  timeout /t 1 /nobreak >nul\r\n"
+        ")\r\n"
+        ":launch\r\n"
+        f'start "" "{cur_exe}" --background\r\n'
+        'del "%~f0" >nul 2>&1\r\n'
+    )
+    cmd_file.write_text(script, encoding="utf-8")
+    subprocess.Popen(
+        ["cmd.exe", "/c", str(cmd_file)],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
+        close_fds=True,
+    )
+
+
 def _http_post_json(
     base_url: str,
     path: str,
@@ -393,6 +511,7 @@ class PrintAgentApp:
         self.ui_queue: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
         self.tray_icon = None
         self.tray_online_state: Optional[bool] = None
+        self.update_in_progress = False
         self.printers: List[str] = list_windows_printers()
         self.cfg["selected_printer"] = pick_xp365b(
             self.printers, str(self.cfg.get("selected_printer") or "")
@@ -478,7 +597,12 @@ class PrintAgentApp:
         ).pack(side="left")
         ttk.Button(
             opt,
-            text="📌 Kompyuterga o'rnatish (Desktop + Avto-start)",
+            text="⬆️ Yangilash",
+            command=self._on_manual_update_check,
+        ).pack(side="right", padx=(6, 0))
+        ttk.Button(
+            opt,
+            text="📌 O'rnatish (Desktop + Avto-start)",
             command=self._on_install_click,
         ).pack(side="right")
 
@@ -632,8 +756,53 @@ class PrintAgentApp:
         self._refresh_ui_state()
         self._log("🔌 Serverdan uzildi. Yangi 6 xonali kod bilan qayta ulashingiz mumkin.")
 
+    def _on_manual_update_check(self) -> None:
+        if not self.cfg.get("agent_token"):
+            messagebox.showinfo("Ulash kerak", "Avval kompyuterni 6 xonali kod bilan serverga ulang.")
+            return
+        self._log("🔎 Serverda yangi versiya tekshirilmoqda...")
+        threading.Thread(target=self._check_for_update, args=(True,), daemon=True).start()
+
+    def _check_for_update(self, manual: bool = False) -> None:
+        if self.update_in_progress:
+            return
+        token = str(self.cfg.get("agent_token") or "").strip()
+        base_url = str(self.cfg.get("server_url") or DEFAULT_SERVER_URL).strip()
+        if not token or not _is_safe_update_url(base_url):
+            return
+        try:
+            meta = _http_get_json(base_url, "/print/agent/version", agent_token=token, timeout=12.0)
+            if not meta.get("available"):
+                if manual:
+                    self.ui_queue.put(("log", f"ℹ️ Hozirgi versiya eng yangi (v{AGENT_VERSION})."))
+                return
+            srv_ver = str(meta.get("version") or "").strip()
+            srv_sha = str(meta.get("sha256") or "").strip().lower()
+            if _parse_semver(srv_ver) <= _parse_semver(AGENT_VERSION):
+                if manual:
+                    self.ui_queue.put(("log", f"✅ Eng oxirgi versiya o'rnatilgan (v{AGENT_VERSION})."))
+                return
+
+            if not getattr(sys, "frozen", False):
+                self.ui_queue.put(("log", f"⬆️ Yangi versiya mavjud: v{srv_ver} (skript rejimida avto-o'rnatilmaydi)"))
+                return
+
+            self.update_in_progress = True
+            self.ui_queue.put(("log", f"⬆️ Yangi versiya topildi: v{AGENT_VERSION} → v{srv_ver}. Yuklanmoqda..."))
+            cur_exe = Path(sys.executable).resolve()
+            new_exe = cur_exe.with_name("HisobchiPrintAgent.new.exe")
+            download_and_verify_update(base_url, token, srv_sha, new_exe)
+            self.ui_queue.put(("log", f"🔐 SHA-256 tasdiqlandi! v{srv_ver} ga qayta ishga tushirilmoqda..."))
+            launch_self_replace_and_restart(new_exe)
+            self.ui_queue.put(("quit_app", None))
+        except Exception as exc:
+            self.update_in_progress = False
+            if manual:
+                self.ui_queue.put(("log", f"⚠️ Yangilash tekshiruvida xato: {exc}"))
+
     def _poll_loop(self) -> None:
         last_hb = 0.0
+        last_upd = time.monotonic() - UPDATE_CHECK_INTERVAL_SEC + 15.0  # first check 15s after start
         was_online = False
         while not self.stop_event.is_set():
             token = str(self.cfg.get("agent_token") or "").strip()
@@ -643,6 +812,11 @@ class PrintAgentApp:
                 continue
 
             now = time.monotonic()
+            if now - last_upd >= UPDATE_CHECK_INTERVAL_SEC:
+                last_upd = now
+                self._check_for_update(manual=False)
+                if self.stop_event.is_set():
+                    break
             try:
                 # Periodic heartbeat (updates online badge & printer list)
                 if now - last_hb >= HEARTBEAT_INTERVAL_SEC:
@@ -690,6 +864,7 @@ class PrintAgentApp:
                     )
                     try:
                         tspl_bytes = base64.b64decode(tspl_b64)
+                        _validate_tspl_payload(tspl_bytes)
                         send_raw_bytes_to_printer(
                             target_printer,
                             tspl_bytes,
@@ -804,6 +979,7 @@ class PrintAgentApp:
         menu = pystray.Menu(
             pystray.MenuItem("Oynani ochish", lambda _ic, _it: self.ui_queue.put(("show_window", None)), default=True),
             pystray.MenuItem("🧪 Test 58×40", lambda _ic, _it: self.root.after(0, self._on_test_print)),
+            pystray.MenuItem("⬆️ Yangilashni tekshirish", lambda _ic, _it: self.root.after(0, self._on_manual_update_check)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("❌ Chiqish (to'xtatish)", lambda _ic, _it: self.ui_queue.put(("quit_app", None))),
         )
