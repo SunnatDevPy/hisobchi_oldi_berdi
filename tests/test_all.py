@@ -6208,10 +6208,14 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
                 assert r_dl.headers.get("x-content-type-options") == "nosniff"
                 assert "no-store" in r_dl.headers.get("cache-control", "")
 
-                # Admin installer download
+                # Admin installer download + direct browser download link
                 r_inst = await client.get("/print/agent/installer", headers=user_hdrs)
                 assert r_inst.status_code == 200
                 assert r_inst.content == dummy_bytes
+
+                r_direct = await client.get("/download/print-agent.exe")
+                assert r_direct.status_code == 200
+                assert r_direct.content == dummy_bytes
         finally:
             await eng.dispose()
 

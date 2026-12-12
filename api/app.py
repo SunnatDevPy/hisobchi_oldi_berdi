@@ -612,6 +612,26 @@ def create_api_app() -> FastAPI:
             headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
         )
 
+    @app.get("/download/print-agent.exe")
+    async def download_print_agent_direct(request: Request):
+        check_rate_limit("dl_print_agent", extract_client_ip(request), max_hits=10, window_seconds=60)
+        from api.print_routes import AGENT_EXE_PATH
+
+        if not AGENT_EXE_PATH.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail="HisobchiPrintAgent.exe serverda topilmadi",
+            )
+        return FileResponse(
+            AGENT_EXE_PATH,
+            media_type="application/octet-stream",
+            filename="HisobchiPrintAgent.exe",
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     def _webapp_file_response(rel_path: str) -> FileResponse:
         webapp_root = WEBAPP_DIR.resolve()
         clean_rel = (rel_path or "").lstrip("/")
