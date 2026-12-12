@@ -44,7 +44,7 @@ except Exception:
     PilImageDraw = None  # type: ignore[assignment]
     _HAS_TRAY = False
 
-AGENT_VERSION = "1.2.1"
+AGENT_VERSION = "1.2.2"
 _ENCODED_SERVER_B64 = "Mi4uKilgdXUyMyk1ODkyM3Q1MTsqNSk7M3QvIA=="
 
 
@@ -362,18 +362,27 @@ def install_to_windows_user_profile() -> Tuple[str, bool]:
     shortcut_ok = False
     if run_target:
         ps = (
-            "$ws = New-Object -ComObject WScript.Shell; "
-            "$lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Hisobchi Print Agent.lnk'); "
-            f"$lnk.TargetPath = '{run_target}'; "
-            f"$lnk.WorkingDirectory = '{inst_dir}'; "
-            "$lnk.Description = 'Hisobchi Remote Thermal Label Printer Agent'; "
-            "$lnk.Save()"
+            "$ws = New-Object -ComObject WScript.Shell\n"
+            "$lnkPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Hisobchi Print Agent.lnk'\n"
+            "$lnk = $ws.CreateShortcut($lnkPath)\n"
+            f"$lnk.TargetPath = {_ps_quote(run_target)}\n"
+            f"$lnk.WorkingDirectory = {_ps_quote(str(inst_dir))}\n"
+            "$lnk.Description = 'Hisobchi Remote Thermal Label Printer Agent'\n"
+            "$lnk.Save()\n"
         )
         try:
             subprocess.run(
-                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-EncodedCommand",
+                    _encode_ps_utf16le(ps),
+                ],
                 check=True,
-                timeout=10,
+                timeout=15,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             shortcut_ok = True
@@ -435,11 +444,49 @@ def _validate_tspl_payload(raw_bytes: bytes) -> None:
         raise ValueError("Noto'g'ri TSPL formati (xavfsizlik filtri blokladi)")
 
 
+def _ps_quote(value: str) -> str:
+    """Safely quote any Unicode path/string for PowerShell single-quoted literals."""
+    return "'" + str(value or "").replace("'", "''") + "'"
+
+
+def _encode_ps_utf16le(script: str) -> str:
+    """Encode PowerShell script as UTF-16LE Base64 for -EncodedCommand (100% Cyrillic/Unicode safe)."""
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def _build_self_replace_ps_script(pid: int, new_exe: Path, cur_exe: Path) -> str:
+    """Build Unicode-safe PowerShell updater script that waits for exit, swaps EXE, and relaunches."""
+    src_q = _ps_quote(str(new_exe.resolve()))
+    dst_q = _ps_quote(str(cur_exe.resolve()))
+    return (
+        f"$pidToWait = {int(pid)}\n"
+        f"$src = {src_q}\n"
+        f"$dst = {dst_q}\n"
+        "try { Wait-Process -Id $pidToWait -Timeout 15 -ErrorAction SilentlyContinue } catch {}\n"
+        "Start-Sleep -Milliseconds 600\n"
+        "for ($i = 0; $i -lt 20; $i++) {\n"
+        "  try {\n"
+        "    if (Test-Path -LiteralPath $src) {\n"
+        "      Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop\n"
+        "      break\n"
+        "    }\n"
+        "    break\n"
+        "  } catch {\n"
+        "    Start-Sleep -Milliseconds 700\n"
+        "  }\n"
+        "}\n"
+        "if (Test-Path -LiteralPath $dst) {\n"
+        "  Start-Process -FilePath $dst -ArgumentList '--background'\n"
+        "}\n"
+    )
+
+
 def download_and_verify_update(
     base_url: str,
     agent_token: str,
     expected_sha256: str,
     dest_path: Path,
+    progress_cb: Optional[Any] = None,
 ) -> None:
     """Download updated EXE strictly over HTTPS and verify SHA-256 integrity before accepting."""
     if not _is_safe_update_url(base_url):
@@ -457,13 +504,22 @@ def download_and_verify_update(
     hasher = hashlib.sha256()
     tmp_path = dest_path.with_suffix(".tmp")
     try:
-        with urllib.request.urlopen(req, timeout=90.0) as resp, tmp_path.open("wb") as out:
+        with urllib.request.urlopen(req, timeout=180.0) as resp, tmp_path.open("wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            received = 0
+            last_pct = 0
             while True:
                 chunk = resp.read(65536)
                 if not chunk:
                     break
                 hasher.update(chunk)
                 out.write(chunk)
+                received += len(chunk)
+                if progress_cb and total > 0:
+                    pct = int((received * 100) // total)
+                    if pct >= last_pct + 25:
+                        last_pct = (pct // 25) * 25
+                        progress_cb(min(100, last_pct))
         actual = hasher.hexdigest().lower()
         if not hmac.compare_digest(actual, expected):
             tmp_path.unlink(missing_ok=True)
@@ -475,25 +531,20 @@ def download_and_verify_update(
 
 
 def launch_self_replace_and_restart(new_exe: Path) -> None:
-    """Spawn a hidden self-deleting Windows CMD helper to swap the frozen EXE and relaunch --background."""
+    """Spawn a hidden Unicode-safe PowerShell helper to swap the frozen EXE and relaunch --background."""
     cur_exe = Path(sys.executable).resolve()
-    new_resolved = new_exe.resolve()
-    cmd_file = Path(tempfile.gettempdir()) / f"hisobchi_update_{os.getpid()}.cmd"
-    script = (
-        "@echo off\r\n"
-        "setlocal\r\n"
-        "timeout /t 2 /nobreak >nul\r\n"
-        "for /L %%i in (1,1,12) do (\r\n"
-        f'  move /Y "{new_resolved}" "{cur_exe}" >nul 2>&1 && goto :launch\r\n'
-        "  timeout /t 1 /nobreak >nul\r\n"
-        ")\r\n"
-        ":launch\r\n"
-        f'start "" "{cur_exe}" --background\r\n'
-        'del "%~f0" >nul 2>&1\r\n'
-    )
-    cmd_file.write_text(script, encoding="utf-8")
+    ps_script = _build_self_replace_ps_script(os.getpid(), new_exe, cur_exe)
+    encoded = _encode_ps_utf16le(ps_script)
     subprocess.Popen(
-        ["cmd.exe", "/c", str(cmd_file)],
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-EncodedCommand",
+            encoded,
+        ],
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
         close_fds=True,
     )
@@ -813,7 +864,13 @@ class PrintAgentApp:
             self.ui_queue.put(("log", f"⬆️ Yangi versiya topildi: v{AGENT_VERSION} → v{srv_ver}. Yuklanmoqda..."))
             cur_exe = Path(sys.executable).resolve()
             new_exe = cur_exe.with_name("HisobchiPrintAgent.new.exe")
-            download_and_verify_update(base_url, token, srv_sha, new_exe)
+            download_and_verify_update(
+                base_url,
+                token,
+                srv_sha,
+                new_exe,
+                progress_cb=lambda p: self.ui_queue.put(("log", f"⬇️ Yangilanish yuklanmoqda: {p}%")),
+            )
             self.ui_queue.put(("log", f"🔐 SHA-256 tasdiqlandi! v{srv_ver} ga qayta ishga tushirilmoqda..."))
             launch_self_replace_and_restart(new_exe)
             self.ui_queue.put(("quit_app", None))
@@ -836,9 +893,10 @@ class PrintAgentApp:
             now = time.monotonic()
             if now - last_upd >= UPDATE_CHECK_INTERVAL_SEC:
                 last_upd = now
-                self._check_for_update(manual=False)
-                if self.stop_event.is_set():
-                    break
+                if not self.update_in_progress:
+                    threading.Thread(
+                        target=self._check_for_update, args=(False,), daemon=True
+                    ).start()
             try:
                 # Periodic heartbeat (updates online badge & printer list)
                 if now - last_hb >= HEARTBEAT_INTERVAL_SEC:

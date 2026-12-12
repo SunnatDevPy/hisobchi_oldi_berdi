@@ -2634,12 +2634,31 @@ def create_api_app() -> FastAPI:
         svc = get_yespos_catalog_service()
         if svc.is_configured():
             try:
-                await svc.ensure_loaded(force=refresh, wait_for_prices=refresh)
+                # Never block the mobile client past its HTTP timeout: fetch products quickly
+                # and wait at most 12s for background prices; fall back to cached catalog if slow.
+                await asyncio.wait_for(
+                    svc.ensure_loaded(force=refresh, wait_for_prices=False),
+                    timeout=18.0,
+                )
+                if refresh:
+                    price_task = getattr(svc, "_price_task", None)
+                    if price_task is not None and not price_task.done():
+                        try:
+                            await asyncio.wait_for(asyncio.shield(price_task), timeout=12.0)
+                        except (asyncio.TimeoutError, Exception):
+                            pass
+            except asyncio.TimeoutError:
+                if not getattr(svc, "_products", None):
+                    raise HTTPException(
+                        status_code=504,
+                        detail="YesPOS serveri juda sekin javob berdi. Birozdan so'ng qayta urining.",
+                    )
             except Exception as exc:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"YesPOS katalogini yangilab bo'lmadi: {exc}",
-                ) from exc
+                if not getattr(svc, "_products", None):
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"YesPOS katalogini yangilab bo'lmadi: {exc}",
+                    ) from exc
         raw_items = list(getattr(svc, "_products", None) or [])
         compact = [
             {

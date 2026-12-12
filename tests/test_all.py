@@ -6252,6 +6252,21 @@ def test_print_agent_security_helpers():
     assert agent_mod.DEFAULT_SERVER_URL not in masked
     assert "[Hisobchi Server]" in masked
 
+    # Cyrillic Windows username path survives PowerShell UTF-16LE -EncodedCommand intact
+    from pathlib import Path as _Path
+    import base64 as _b64
+
+    cyr_src = _Path(r"C:\Users\Касса\Downloads\Telegram Desktop\HisobchiPrintAgent.new.exe")
+    cyr_dst = _Path(r"C:\Users\Касса\Downloads\Telegram Desktop\HisobchiPrintAgent.exe")
+    ps_script = agent_mod._build_self_replace_ps_script(4321, cyr_src, cyr_dst)
+    encoded = agent_mod._encode_ps_utf16le(ps_script)
+    decoded = _b64.b64decode(encoded).decode("utf-16-le")
+    assert "Касса" in decoded
+    assert "Telegram Desktop" in decoded
+    assert "$pidToWait = 4321" in decoded
+    assert "Wait-Process -Id $pidToWait" in decoded
+    assert "Start-Process -FilePath $dst -ArgumentList '--background'" in decoded
+
 
 def test_label_renderer_uniform_barcode_and_default_date():
     from services.label_renderer import (

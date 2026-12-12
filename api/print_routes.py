@@ -706,6 +706,25 @@ def create_print_router() -> APIRouter:
                 raise HTTPException(status_code=401, detail="Station o'chirilgan")
             st.last_seen_at = now
 
+            # Auto-recover jobs stuck in 'printing' > 120s (e.g. PC rebooted mid-print)
+            stale_cutoff = now - timedelta(seconds=120)
+            stale_jobs = list(
+                (
+                    await db.scalars(
+                        select(PrintJob).where(
+                            PrintJob.station_id == st.id,
+                            PrintJob.status == "printing",
+                            PrintJob.claimed_at.is_not(None),
+                            PrintJob.claimed_at < stale_cutoff,
+                        )
+                    )
+                ).all()
+            )
+            for sj in stale_jobs:
+                sj.status = "error"
+                sj.error_message = "Agent qayta ishga tushdi — qayta urinish tugmasini bosing"
+                sj.completed_at = now
+
             job = await db.scalar(
                 select(PrintJob)
                 .where(
