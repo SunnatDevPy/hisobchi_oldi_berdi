@@ -30,7 +30,17 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "1.0.0"
+try:
+    import pystray
+    from PIL import Image as PilImage, ImageDraw as PilImageDraw
+    _HAS_TRAY = True
+except Exception:
+    pystray = None  # type: ignore[assignment]
+    PilImage = None  # type: ignore[assignment]
+    PilImageDraw = None  # type: ignore[assignment]
+    _HAS_TRAY = False
+
+AGENT_VERSION = "1.1.0"
 DEFAULT_SERVER_URL = "https://hisobchi.okaposai.uz"
 POLL_INTERVAL_SEC = 1.5
 HEARTBEAT_INTERVAL_SEC = 10.0
@@ -246,17 +256,50 @@ def set_autostart_enabled(enabled: bool, target_exe: Optional[str] = None) -> No
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
             if target_exe:
-                cmd = f'"{target_exe}"'
+                cmd = f'"{target_exe}" --background'
             elif getattr(sys, "frozen", False):
-                cmd = f'"{sys.executable}"'
+                cmd = f'"{sys.executable}" --background'
             else:
-                cmd = f'"{sys.executable}" "{os.path.abspath(__file__)}"'
+                cmd = f'"{sys.executable}" "{os.path.abspath(__file__)}" --background'
             winreg.SetValueEx(key, _RUN_REG_NAME, 0, winreg.REG_SZ, cmd)
         else:
             try:
                 winreg.DeleteValue(key, _RUN_REG_NAME)
             except FileNotFoundError:
                 pass
+
+
+def _acquire_single_instance_mutex():
+    """Prevent launching duplicate agents if user double-clicks the icon twice."""
+    if sys.platform != "win32":
+        return None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    CreateMutexW = kernel32.CreateMutexW
+    CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    CreateMutexW.restype = wintypes.HANDLE
+    handle = CreateMutexW(None, False, "Local\\HisobchiPrintAgentMutex_v1")
+    ERROR_ALREADY_EXISTS = 183
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        return False
+    return handle
+
+
+def _make_tray_icon_image(online: bool):
+    """Draw a crisp 64x64 printer icon with green (online) or red (offline) status dot."""
+    img = PilImage.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = PilImageDraw.Draw(img)
+    # Printer body
+    d.rounded_rectangle([8, 22, 56, 48], radius=6, fill=(30, 41, 59, 255))
+    # Top paper
+    d.rectangle([18, 10, 46, 24], fill=(248, 250, 252, 255), outline=(30, 41, 59, 255), width=2)
+    # Bottom label coming out
+    d.rectangle([18, 40, 46, 56], fill=(255, 255, 255, 255), outline=(30, 41, 59, 255), width=2)
+    d.line([(23, 46), (41, 46)], fill=(15, 23, 42, 255), width=2)
+    d.line([(23, 51), (36, 51)], fill=(15, 23, 42, 255), width=2)
+    # Live status dot (top-right)
+    dot_color = (34, 197, 94, 255) if online else (239, 68, 68, 255)
+    d.ellipse([44, 4, 62, 22], fill=dot_color, outline=(255, 255, 255, 255), width=2)
+    return img
 
 
 def install_to_windows_user_profile() -> Tuple[str, bool]:
@@ -339,15 +382,17 @@ def _http_post_json(
 
 
 class PrintAgentApp:
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(self, root: tk.Tk, start_in_background: bool = False) -> None:
         self.root = root
         self.root.title(f"Hisobchi Print Agent v{AGENT_VERSION} (XP-365B)")
-        self.root.geometry("540x520")
-        self.root.minsize(480, 460)
+        self.root.geometry("540x530")
+        self.root.minsize(480, 470)
 
         self.cfg = load_config()
         self.stop_event = threading.Event()
         self.ui_queue: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+        self.tray_icon = None
+        self.tray_online_state: Optional[bool] = None
         self.printers: List[str] = list_windows_printers()
         self.cfg["selected_printer"] = pick_xp365b(
             self.printers, str(self.cfg.get("selected_printer") or "")
@@ -361,10 +406,16 @@ class PrintAgentApp:
         else:
             self._log("⚠️ Printer topilmadi — XP-365B USB kabelini va drayverini tekshiring.")
 
+        if _HAS_TRAY:
+            self._start_tray_icon()
+
+        if start_in_background and bool(self.cfg.get("agent_token")):
+            self.root.withdraw()
+
         self.worker = threading.Thread(target=self._poll_loop, daemon=True)
         self.worker.start()
         self.root.after(150, self._drain_ui_queue)
-        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_window_close)
 
     def _build_ui(self) -> None:
         pad = {"padx": 10, "pady": 6}
@@ -705,6 +756,7 @@ class PrintAgentApp:
                     self.printer_var.set(self.cfg["selected_printer"])
                 self._refresh_ui_state()
                 self.status_lbl.configure(text="🟢 Serverga ulangan — chop etishga tayyor!")
+                self._set_tray_online(True)
                 self._log(f"✅ Ulandi! Kompyuter: {self.cfg['station_name']} • Printer: {self.cfg['selected_printer']}")
             elif kind == "pair_error":
                 self.pair_btn.configure(state="normal")
@@ -724,30 +776,92 @@ class PrintAgentApp:
                     self.cfg["station_name"] = srv_name
                     self.station_lbl.configure(text=f"🖥 {srv_name}")
                 self.status_lbl.configure(text="🟢 Serverga ulangan — chop etishga tayyor!")
+                self._set_tray_online(True)
             elif kind == "offline":
                 self.status_lbl.configure(text="🟡 Aloqa uzildi — qayta ulanilmoqda...")
+                self._set_tray_online(False)
                 self._log(f"⚠️ Aloqa uzildi: {data}")
             elif kind == "token_revoked":
                 self.cfg["agent_token"] = ""
                 save_config(self.cfg)
                 self._refresh_ui_state()
+                self._set_tray_online(False)
                 self._log("🔴 Bu kompyuter serverdan o'chirilgan. Yangi kod bilan qayta ulang.")
+            elif kind == "show_window":
+                self.root.deiconify()
+                self.root.lift()
+                self.root.focus_force()
+            elif kind == "quit_app":
+                self._quit_completely()
+                return
 
         if not self.stop_event.is_set():
             self.root.after(150, self._drain_ui_queue)
 
-    def _on_close(self) -> None:
+    def _start_tray_icon(self) -> None:
+        if not _HAS_TRAY:
+            return
+        menu = pystray.Menu(
+            pystray.MenuItem("Oynani ochish", lambda _ic, _it: self.ui_queue.put(("show_window", None)), default=True),
+            pystray.MenuItem("🧪 Test 58×40", lambda _ic, _it: self.root.after(0, self._on_test_print)),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("❌ Chiqish (to'xtatish)", lambda _ic, _it: self.ui_queue.put(("quit_app", None))),
+        )
+        self.tray_icon = pystray.Icon(
+            "HisobchiPrintAgent",
+            _make_tray_icon_image(False),
+            "Hisobchi Print Agent (XP-365B)",
+            menu,
+        )
+        threading.Thread(target=self.tray_icon.run, daemon=True).start()
+
+    def _set_tray_online(self, online: bool) -> None:
+        if not _HAS_TRAY or self.tray_icon is None or self.tray_online_state == online:
+            return
+        self.tray_online_state = online
+        try:
+            self.tray_icon.icon = _make_tray_icon_image(online)
+            self.tray_icon.title = (
+                "Hisobchi Print Agent — ONLAYN"
+                if online
+                else "Hisobchi Print Agent — OFLAYN"
+            )
+        except Exception:
+            pass
+
+    def _on_window_close(self) -> None:
+        """Hide to Windows System Tray instead of killing the agent when X is clicked."""
+        if _HAS_TRAY and self.tray_icon is not None:
+            self.root.withdraw()
+            self._log("ℹ️ Oyna yashirildi — dastur soat yonida (tray) jim ishlab turibdi.")
+        else:
+            self._quit_completely()
+
+    def _quit_completely(self) -> None:
         self.stop_event.set()
-        self.root.destroy()
+        if self.tray_icon is not None:
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
 
 def main() -> None:
+    mutex = _acquire_single_instance_mutex()
+    if mutex is False:
+        # Already running in tray/background
+        return
+    start_bg = "--background" in sys.argv
     root = tk.Tk()
     try:
         ttk.Style().theme_use("vista")
     except Exception:
         pass
-    PrintAgentApp(root)
+    PrintAgentApp(root, start_in_background=start_bg)
     root.mainloop()
 
 

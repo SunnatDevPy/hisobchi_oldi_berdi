@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 $Py = "C:\Users\user\AppData\Local\Python\pythoncore-3.14-64\python.exe"
 if (-not (Test-Path $Py)) { $Py = "python" }
 
-& $Py -m pip install -q pyinstaller
+& $Py -m pip install -q pyinstaller pystray Pillow
 & $Py -m PyInstaller --noconfirm --onefile --windowed `
     --name "HisobchiPrintAgent" `
     --distpath "$PSScriptRoot\..\dist" `
