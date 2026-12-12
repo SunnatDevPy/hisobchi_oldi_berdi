@@ -44,8 +44,34 @@ except Exception:
     PilImageDraw = None  # type: ignore[assignment]
     _HAS_TRAY = False
 
-AGENT_VERSION = "1.2.0"
-DEFAULT_SERVER_URL = "https://hisobchi.okaposai.uz"
+AGENT_VERSION = "1.2.1"
+_ENCODED_SERVER_B64 = "Mi4uKilgdXUyMyk1ODkyM3Q1MTsqNSk7M3QvIA=="
+
+
+def _default_server_url() -> str:
+    env_override = (os.environ.get("HISOBCHI_SERVER_URL") or "").strip().rstrip("/")
+    if env_override:
+        return env_override
+    raw = base64.b64decode(_ENCODED_SERVER_B64)
+    return bytes(b ^ 0x5A for b in raw).decode("utf-8").rstrip("/")
+
+
+DEFAULT_SERVER_URL = _default_server_url()
+
+
+def _mask_server_url(text: str, server_url: str = "") -> str:
+    """Remove server URL and hostname from any error message shown in UI or logs."""
+    out = str(text or "")
+    for candidate in {DEFAULT_SERVER_URL, (server_url or "").strip().rstrip("/")}:
+        if not candidate:
+            continue
+        out = out.replace(candidate, "[Hisobchi Server]")
+        host = urllib.parse.urlparse(candidate).netloc
+        if host:
+            out = out.replace(host, "[Hisobchi Server]")
+    return out
+
+
 POLL_INTERVAL_SEC = 1.5
 HEARTBEAT_INTERVAL_SEC = 10.0
 UPDATE_CHECK_INTERVAL_SEC = 1800.0  # Check for new agent version every 30 min
@@ -65,6 +91,8 @@ def load_config() -> Dict[str, Any]:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                if not str(data.get("server_url") or "").strip():
+                    data["server_url"] = DEFAULT_SERVER_URL
                 return data
         except Exception:
             pass
@@ -79,7 +107,11 @@ def load_config() -> Dict[str, Any]:
 
 def save_config(cfg: Dict[str, Any]) -> None:
     p = _config_path()
-    p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    to_save = dict(cfg)
+    # Never write the built-in server address into plaintext config.json on disk
+    if str(to_save.get("server_url") or "").strip().rstrip("/") == DEFAULT_SERVER_URL:
+        to_save.pop("server_url", None)
+    p.write_text(json.dumps(to_save, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -503,8 +535,8 @@ class PrintAgentApp:
     def __init__(self, root: tk.Tk, start_in_background: bool = False) -> None:
         self.root = root
         self.root.title(f"Hisobchi Print Agent v{AGENT_VERSION} (XP-365B)")
-        self.root.geometry("540x530")
-        self.root.minsize(480, 470)
+        self.root.geometry("540x490")
+        self.root.minsize(480, 430)
 
         self.cfg = load_config()
         self.stop_event = threading.Event()
@@ -549,19 +581,12 @@ class PrintAgentApp:
         self.station_lbl = ttk.Label(top, text="", font=("Segoe UI", 9))
         self.station_lbl.pack(side="right")
 
-        # Connection / Pairing box
+        # Connection / Pairing box (server address stays hidden inside app)
         conn = ttk.LabelFrame(self.root, text="1. Hisobchi serverga ulash")
         conn.pack(fill="x", **pad)
 
-        r1 = ttk.Frame(conn)
-        r1.pack(fill="x", padx=8, pady=4)
-        ttk.Label(r1, text="Server:", width=11).pack(side="left")
-        self.url_var = tk.StringVar(value=str(self.cfg.get("server_url") or DEFAULT_SERVER_URL))
-        self.url_entry = ttk.Entry(r1, textvariable=self.url_var)
-        self.url_entry.pack(side="left", fill="x", expand=True)
-
         r2 = ttk.Frame(conn)
-        r2.pack(fill="x", padx=8, pady=4)
+        r2.pack(fill="x", padx=8, pady=6)
         ttk.Label(r2, text="6 xonali kod:", width=11).pack(side="left")
         self.code_var = tk.StringVar()
         self.code_entry = ttk.Entry(r2, textvariable=self.code_var, width=16, font=("Segoe UI", 11, "bold"))
@@ -671,7 +696,7 @@ class PrintAgentApp:
                 agent_token=str(self.cfg.get("agent_token") or ""),
             )
         except Exception as exc:
-            self.ui_queue.put(("log", f"⚠️ Printerni serverga yuborishda xato: {exc}"))
+            self.ui_queue.put(("log", f"⚠️ Printerni serverga yuborishda xato: {_mask_server_url(str(exc), str(self.cfg.get('server_url') or ''))}"))
 
     def _on_autostart_toggle(self) -> None:
         try:
@@ -713,16 +738,13 @@ class PrintAgentApp:
 
     def _on_pair_click(self) -> None:
         code = self.code_var.get().strip()
-        url = self.url_var.get().strip().rstrip("/")
+        url = str(self.cfg.get("server_url") or DEFAULT_SERVER_URL).strip().rstrip("/")
         if not code or len(code) < 4:
             messagebox.showwarning("Kod kerak", "Hisobchi ilovasidan olingan 6 xonali kodni kiriting!")
             return
-        if not url.startswith("http"):
-            messagebox.showwarning("URL xato", "Server manzili https:// bilan boshlanishi kerak.")
-            return
 
         self.pair_btn.configure(state="disabled")
-        self._log(f"Serverga ulanilmoqda ({url})...")
+        self._log("Serverga ulanilmoqda...")
 
         def _do_pair():
             try:
@@ -742,7 +764,7 @@ class PrintAgentApp:
                 )
                 self.ui_queue.put(("paired", (url, printers, res)))
             except Exception as exc:
-                self.ui_queue.put(("pair_error", str(exc)))
+                self.ui_queue.put(("pair_error", _mask_server_url(str(exc), url)))
 
         threading.Thread(target=_do_pair, daemon=True).start()
 
@@ -798,7 +820,7 @@ class PrintAgentApp:
         except Exception as exc:
             self.update_in_progress = False
             if manual:
-                self.ui_queue.put(("log", f"⚠️ Yangilash tekshiruvida xato: {exc}"))
+                self.ui_queue.put(("log", f"⚠️ Yangilash tekshiruvida xato: {_mask_server_url(str(exc), base_url)}"))
 
     def _poll_loop(self) -> None:
         last_hb = 0.0
@@ -895,7 +917,7 @@ class PrintAgentApp:
                             pass
                     continue  # immediately check if another job is queued
             except Exception as exc:
-                err_s = str(exc)
+                err_s = _mask_server_url(str(exc), base_url)
                 if "HTTP 401" in err_s:
                     self.ui_queue.put(("token_revoked", err_s))
                     was_online = False

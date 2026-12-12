@@ -6243,3 +6243,11 @@ def test_print_agent_security_helpers():
         agent_mod._validate_tspl_payload(b"NOT_TSPL_PAYLOAD")
     with _pytest.raises(ValueError):
         agent_mod._validate_tspl_payload(b"SIZE 58 mm,40 mm\r\n" + b"A" * (agent_mod.MAX_TSPL_BYTES + 10))
+
+    # Built-in server URL decodes to valid https URL and is masked in error logs
+    assert agent_mod.DEFAULT_SERVER_URL.startswith("https://")
+    masked = agent_mod._mask_server_url(
+        f"URLError connecting to {agent_mod.DEFAULT_SERVER_URL}/print/agent/claim"
+    )
+    assert agent_mod.DEFAULT_SERVER_URL not in masked
+    assert "[Hisobchi Server]" in masked
