@@ -380,6 +380,36 @@ def _draw_barcode(
 # ---------------------------------------------------------------------------
 
 
+def normalize_layout_config(raw: Optional[Dict[str, Any]] = None, *, default_show_article: bool = True) -> Dict[str, Any]:
+    """Normalize custom template style options with safe bounds."""
+    cfg = raw if isinstance(raw, dict) else {}
+
+    def _f(key: str, default: float, lo: float, hi: float) -> float:
+        try:
+            v = float(cfg.get(key, default))
+        except (TypeError, ValueError):
+            v = default
+        return max(lo, min(hi, v))
+
+    return {
+        "header_text": str(cfg.get("header_text") or "").strip()[:48],
+        "show_name": bool(cfg.get("show_name", True)),
+        "show_price": bool(cfg.get("show_price", True)),
+        "show_currency": bool(cfg.get("show_currency", False)),
+        "currency_text": (str(cfg.get("currency_text") or "so'm").strip() or "so'm")[:12],
+        "show_barcode": bool(cfg.get("show_barcode", True)),
+        "show_article": bool(cfg.get("show_article", default_show_article)),
+        "article_prefix": str(cfg.get("article_prefix") or "").strip()[:12],
+        "show_date": bool(cfg.get("show_date", False)),
+        "show_border": bool(cfg.get("show_border", False)),
+        "name_scale": _f("name_scale", 1.0, 0.6, 1.6),
+        "price_scale": _f("price_scale", 1.0, 0.6, 1.6),
+        "barcode_height_scale": _f("barcode_height_scale", 1.0, 0.6, 1.4),
+        "offset_x_mm": _f("offset_x_mm", 0.0, -8.0, 8.0),
+        "offset_y_mm": _f("offset_y_mm", 0.0, -8.0, 8.0),
+    }
+
+
 def render_price_label_image(
     *,
     name: str,
@@ -391,14 +421,20 @@ def render_price_label_image(
     height_mm: Optional[float] = None,
     rotation: Optional[int] = None,
     dots_per_mm: float = DOTS_PER_MM,
+    layout_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Image.Image, float, float]:
-    """Render a 1-bit monochrome OkaPOS price tag image.
+    """Render a 1-bit monochrome OkaPOS price tag image (preset or custom template).
 
     Returns ``(image_mode_1, physical_width_mm, physical_height_mm)``.
     """
-    slug, w_mm, h_mm, rot, show_article = resolve_template_dims(
+    from datetime import datetime
+
+    _slug, w_mm, h_mm, rot, default_show_art = resolve_template_dims(
         template_slug, width_mm, height_mm, rotation
     )
+    cfg = normalize_layout_config(layout_config, default_show_article=default_show_art)
+    show_article = cfg["show_article"]
+
     W = max(120, int(round(w_mm * dots_per_mm)))
     H = max(90, int(round(h_mm * dots_per_mm)))
 
@@ -408,80 +444,150 @@ def render_price_label_image(
     # Proportional scaling factors relative to OkaPOS 58x40 canonical layout
     sx = W / 58.0
     sy = H / 40.0
+    ox = int(round(cfg["offset_x_mm"] * dots_per_mm))
+    oy = int(round(cfg["offset_y_mm"] * dots_per_mm))
 
-    # 1) Product Name (OkaPOS: x=1..57, y=1.5..11.5 mm)
-    name_x = int(round(1.5 * sx))
-    name_y = int(round(1.5 * sy))
-    name_w = int(round(55.0 * sx))
-    name_h = int(round(10.5 * sy))
-    name_lines, name_font = _wrap_name_lines(
-        draw, name, name_w, name_h, start_px=max(14, int(round(3.6 * sy))), min_px=11
-    )
-    line_gap = max(2, int(round(0.4 * sy)))
-    line_heights = [_measure_text(draw, ln, name_font)[1] for ln in name_lines]
-    total_name_h = sum(line_heights) + line_gap * max(0, len(name_lines) - 1)
-    cy = name_y + max(0, (name_h - total_name_h) // 2)
-    for ln, lh in zip(name_lines, line_heights):
-        lw, _ = _measure_text(draw, ln, name_font)
-        lx = name_x + max(0, (name_w - lw) // 2)
-        draw.text((lx, cy), ln, fill=0, font=name_font)
-        cy += lh + line_gap
+    # Optional crisp border frame
+    if cfg["show_border"]:
+        pad_b = max(2, int(round(0.6 * min(sx, sy))))
+        draw.rectangle(
+            [pad_b + ox, pad_b + oy, W - pad_b - 1 + ox, H - pad_b - 1 + oy],
+            outline=0,
+            width=max(2, int(round(0.25 * dots_per_mm))),
+        )
 
-    # 2) Big Bold Price (OkaPOS: x=2..56, y=12.5..24.5 mm; oddiy uses slightly larger price)
-    price_str = _format_price_uzs(price)
-    price_x = int(round(2.0 * sx))
-    price_y = int(round((11.8 if not show_article else 12.5) * sy))
-    price_w = int(round(54.0 * sx))
-    price_h = int(round((14.0 if not show_article else 12.2) * sy))
-    price_start = max(20, int(round((11.5 if not show_article else 9.8) * sy)))
-    price_font = _fit_single_line_font(draw, price_str, price_w, price_h, price_start, min_px=16, bold=True)
-    pw, ph = _measure_text(draw, price_str, price_font)
-    px_pos = price_x + max(0, (price_w - pw) // 2)
-    py_pos = price_y + max(0, (price_h - ph) // 2) - 2
-    draw.text((px_pos, py_pos), price_str, fill=0, font=price_font)
+    # Optional shop header strip (e.g. "IFTIXOR") at very top
+    has_header = bool(cfg["header_text"])
+    y_top_mm = 1.5
+    if has_header:
+        hdr_x = int(round(2.0 * sx)) + ox
+        hdr_y = int(round(1.0 * sy)) + oy
+        hdr_w = int(round(54.0 * sx))
+        hdr_h = int(round(3.6 * sy))
+        hdr_font = _fit_single_line_font(
+            draw, cfg["header_text"], hdr_w, hdr_h, start_px=max(10, int(round(2.6 * sy))), min_px=9, bold=True
+        )
+        hw, hh = _measure_text(draw, cfg["header_text"], hdr_font)
+        draw.text((hdr_x + max(0, (hdr_w - hw) // 2), hdr_y), cfg["header_text"], fill=0, font=hdr_font)
+        line_y = hdr_y + hh + max(2, int(round(0.4 * sy)))
+        draw.line([(hdr_x, line_y), (hdr_x + hdr_w, line_y)], fill=0, width=1)
+        y_top_mm = 5.4
 
-    # 3) Barcode + optional Artikul (OkaPOS bottom row: y=26..38 mm)
+    # 1) Product Name
+    if cfg["show_name"]:
+        name_x = int(round(1.5 * sx)) + ox
+        name_y = int(round(y_top_mm * sy)) + oy
+        name_w = int(round(55.0 * sx))
+        name_h = int(round((8.4 if has_header else 10.5) * sy))
+        name_start = max(12, int(round(3.6 * sy * cfg["name_scale"] * (0.88 if has_header else 1.0))))
+        name_lines, name_font = _wrap_name_lines(
+            draw, name, name_w, name_h, start_px=name_start, min_px=10
+        )
+        line_gap = max(2, int(round(0.35 * sy)))
+        line_heights = [_measure_text(draw, ln, name_font)[1] for ln in name_lines]
+        total_name_h = sum(line_heights) + line_gap * max(0, len(name_lines) - 1)
+        cy = name_y + max(0, (name_h - total_name_h) // 2)
+        for ln, lh in zip(name_lines, line_heights):
+            lw, _ = _measure_text(draw, ln, name_font)
+            lx = name_x + max(0, (name_w - lw) // 2)
+            draw.text((lx, cy), ln, fill=0, font=name_font)
+            cy += lh + line_gap
+
+    # 2) Big Bold Price
+    if cfg["show_price"]:
+        price_str = _format_price_uzs(price)
+        if cfg["show_currency"]:
+            price_str = f"{price_str} {cfg['currency_text']}"
+        price_x = int(round(2.0 * sx)) + ox
+        base_price_y = 14.2 if has_header else (11.8 if not show_article else 12.5)
+        price_y = int(round(base_price_y * sy)) + oy
+        price_w = int(round(54.0 * sx))
+        base_price_h = 10.8 if has_header else (14.0 if not show_article else 12.2)
+        price_h = int(round(base_price_h * sy))
+        price_start = max(
+            18,
+            int(round((11.2 if not show_article else 9.8) * sy * cfg["price_scale"] * (0.9 if has_header else 1.0))),
+        )
+        price_font = _fit_single_line_font(draw, price_str, price_w, price_h, price_start, min_px=14, bold=True)
+        pw, ph = _measure_text(draw, price_str, price_font)
+        px_pos = price_x + max(0, (price_w - pw) // 2)
+        py_pos = price_y + max(0, (price_h - ph) // 2) - 2
+        draw.text((px_pos, py_pos), price_str, fill=0, font=price_font)
+
+    # 3) Bottom row: Barcode + optional Artikul + optional Date
     bc_val = (barcode or "").strip() or (sku or "").strip()
-    art_val = (sku or "").strip()
-    if show_article and art_val:
-        # Left: Barcode (x=1.5..32.5 mm)
-        if bc_val:
+    art_raw = (sku or "").strip()
+    art_val = f"{cfg['article_prefix']}{art_raw}".strip() if art_raw else ""
+    date_str = datetime.now().strftime("%d.%m.%Y") if cfg["show_date"] else ""
+
+    bc_h_px = int(round(12.5 * sy * cfg["barcode_height_scale"]))
+    bc_y_px = int(round(25.8 * sy)) + oy
+    if bc_y_px + bc_h_px > H - 2:
+        bc_y_px = max(int(round(22.0 * sy)), H - bc_h_px - 2)
+
+    has_right_col = (show_article and bool(art_val)) or bool(date_str)
+    if cfg["show_barcode"] and bc_val:
+        if has_right_col:
             _draw_barcode(
                 draw,
                 bc_val,
-                x=int(round(1.5 * sx)),
-                y=int(round(25.8 * sy)),
+                x=int(round(1.5 * sx)) + ox,
+                y=bc_y_px,
                 w=int(round(31.5 * sx)),
-                h=int(round(12.5 * sy)),
+                h=bc_h_px,
             )
-        # Right: Bold Artikul (x=33.5..57 mm, y=28.5..37 mm)
-        art_x = int(round(33.5 * sx))
-        art_y = int(round(28.0 * sy))
-        art_w = int(round(23.0 * sx))
-        art_h = int(round(9.5 * sy))
-        art_font = _fit_single_line_font(
-            draw, art_val, art_w, art_h, start_px=max(14, int(round(4.0 * sy))), min_px=11, bold=True
-        )
-        aw, ah = _measure_text(draw, art_val, art_font)
-        draw.text(
-            (art_x + max(0, (art_w - aw) // 2), art_y + max(0, (art_h - ah) // 2)),
-            art_val,
-            fill=0,
-            font=art_font,
-        )
-    else:
-        # Centered wide barcode (OkaPOS "58x40 oddiy" or when SKU is absent)
-        if bc_val:
+        else:
             _draw_barcode(
                 draw,
                 bc_val,
-                x=int(round(7.0 * sx)),
-                y=int(round(26.0 * sy)),
+                x=int(round(7.0 * sx)) + ox,
+                y=bc_y_px,
                 w=int(round(44.0 * sx)),
-                h=int(round(12.5 * sy)),
+                h=bc_h_px,
             )
 
-    # Rotate 90° clockwise for 38x58 narrow ribbon rolls
+    if has_right_col:
+        right_x = int(round(33.5 * sx)) + ox if cfg["show_barcode"] else int(round(4.0 * sx)) + ox
+        right_w = int(round(23.0 * sx)) if cfg["show_barcode"] else int(round(50.0 * sx))
+        if show_article and art_val and date_str:
+            art_font = _fit_single_line_font(
+                draw, art_val, right_w, int(round(5.8 * sy)), max(12, int(round(3.6 * sy))), 10, bold=True
+            )
+            aw, ah = _measure_text(draw, art_val, art_font)
+            draw.text((right_x + max(0, (right_w - aw) // 2), int(round(26.8 * sy)) + oy), art_val, fill=0, font=art_font)
+            dt_font = _fit_single_line_font(
+                draw, date_str, right_w, int(round(4.2 * sy)), max(10, int(round(2.6 * sy))), 9, bold=False
+            )
+            dw, _ = _measure_text(draw, date_str, dt_font)
+            draw.text((right_x + max(0, (right_w - dw) // 2), int(round(33.4 * sy)) + oy), date_str, fill=0, font=dt_font)
+        elif show_article and art_val:
+            art_y = int(round(28.0 * sy)) + oy
+            art_h = int(round(9.5 * sy))
+            art_font = _fit_single_line_font(
+                draw, art_val, right_w, art_h, start_px=max(14, int(round(4.0 * sy))), min_px=11, bold=True
+            )
+            aw, ah = _measure_text(draw, art_val, art_font)
+            draw.text(
+                (right_x + max(0, (right_w - aw) // 2), art_y + max(0, (art_h - ah) // 2)),
+                art_val,
+                fill=0,
+                font=art_font,
+            )
+        elif date_str:
+            dt_y = int(round(29.0 * sy)) + oy
+            dt_h = int(round(8.0 * sy))
+            dt_font = _fit_single_line_font(
+                draw, date_str, right_w, dt_h, start_px=max(11, int(round(3.0 * sy))), min_px=9, bold=True
+            )
+            dw, dh = _measure_text(draw, date_str, dt_font)
+            draw.text(
+                (right_x + max(0, (right_w - dw) // 2), dt_y + max(0, (dt_h - dh) // 2)),
+                date_str,
+                fill=0,
+                font=dt_font,
+            )
+
+    # Rotate 90° clockwise for narrow ribbon rolls (e.g. 38x58)
     phys_w, phys_h = w_mm, h_mm
     if rot == 90:
         img = img.rotate(-90, expand=True)
@@ -502,6 +608,7 @@ def render_price_label_png(
     width_mm: Optional[float] = None,
     height_mm: Optional[float] = None,
     rotation: Optional[int] = None,
+    layout_config: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     """Render a crisp PNG preview of the price tag (for phone/web UI)."""
     mono, _, _ = render_price_label_image(
@@ -513,6 +620,7 @@ def render_price_label_png(
         width_mm=width_mm,
         height_mm=height_mm,
         rotation=rotation,
+        layout_config=layout_config,
     )
     buf = io.BytesIO()
     mono.convert("RGB").save(buf, format="PNG")
@@ -567,6 +675,7 @@ def build_tspl_job_payload(
     height_mm: Optional[float] = None,
     rotation: Optional[int] = None,
     gap_mm: float = 2.0,
+    layout_config: Optional[Dict[str, Any]] = None,
 ) -> bytes:
     """Render all items in a print job into a single ready-to-spool TSPL2 byte stream."""
     chunks: List[bytes] = []
@@ -581,6 +690,7 @@ def build_tspl_job_payload(
             width_mm=width_mm,
             height_mm=height_mm,
             rotation=rotation,
+            layout_config=layout_config,
         )
         chunks.append(
             image_to_tspl_bitmap(mono, phys_w, phys_h, qty=qty, gap_mm=gap_mm)

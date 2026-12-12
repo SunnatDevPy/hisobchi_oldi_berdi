@@ -411,6 +411,66 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
     }
   }
 
+  Map<String, dynamic>? get _activeTemplate {
+    for (final t in _templates) {
+      if (t['slug'] == _templateSlug) return t;
+    }
+    return null;
+  }
+
+  Future<void> _openTemplateEditor({Map<String, dynamic>? existing}) async {
+    final saved = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _LabelTemplateEditorSheet(
+        api: widget.api,
+        existing: existing,
+        showSnack: widget.showSnack,
+      ),
+    );
+    if (saved == null || !mounted) return;
+    try {
+      final tpls = await widget.api.getPrintTemplates();
+      if (!mounted) return;
+      setState(() {
+        _templates = tpls;
+        _templateSlug = (saved['slug'] ?? _templateSlug).toString();
+      });
+      _refreshPreview();
+    } catch (_) {}
+  }
+
+  Future<void> _deleteCustomTemplate(Map<String, dynamic> tpl) async {
+    final id = (tpl['id'] as num?)?.toInt();
+    if (id == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Shablonni o'chirish"),
+        content: Text("«${tpl['name']}» shablonini o'chirishni tasdiqlaysizmi?"),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Bekor')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text("O'chirish")),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.api.deletePrintTemplate(id);
+      final tpls = await widget.api.getPrintTemplates();
+      if (!mounted) return;
+      setState(() {
+        _templates = tpls;
+        _templateSlug = '58x40';
+      });
+      widget.showSnack("Shablon o'chirildi");
+      _refreshPreview();
+    } catch (e) {
+      widget.showSnack('$e', isError: true);
+    }
+  }
+
   Future<void> _sendPrintJob() async {
     final stId = _selectedStationId;
     if (stId == null) {
@@ -636,25 +696,38 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                         ),
                         const SizedBox(height: 10),
 
-                        // 2. OkaPOS Label Template & Size Picker + Live Preview
+                        // 2. OkaPOS Label Template & Size Picker + Custom Creator + Live Preview
                         Card(
                           child: Padding(
                             padding: const EdgeInsets.all(12),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Text(
-                                  '📐 Etiketka o‘lchami va dizayni (OkaPOS)',
-                                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                Row(
+                                  children: [
+                                    const Expanded(
+                                      child: Text(
+                                        '📐 Etiketka dizayni (OkaPOS + Shaxsiy)',
+                                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                      ),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed: () => _openTemplateEditor(),
+                                      icon: const Icon(Icons.add_rounded, size: 18),
+                                      label: const Text('Yangi shablon'),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(height: 8),
+                                const SizedBox(height: 6),
                                 Wrap(
                                   spacing: 6,
                                   runSpacing: 6,
                                   children: [
                                     for (final t in _templates)
                                       ChoiceChip(
-                                        label: Text((t['name'] ?? t['slug']).toString()),
+                                        label: Text(
+                                          '${t['is_custom'] == true ? '✨ ' : ''}${t['name'] ?? t['slug']}',
+                                        ),
                                         selected: _templateSlug == t['slug'],
                                         onSelected: (_) {
                                           setState(() => _templateSlug = t['slug'].toString());
@@ -671,6 +744,23 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                                     ),
                                   ],
                                 ),
+                                if (_activeTemplate?['is_custom'] == true) ...[
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    children: [
+                                      TextButton.icon(
+                                        onPressed: () => _openTemplateEditor(existing: _activeTemplate),
+                                        icon: const Icon(Icons.edit_rounded, size: 16),
+                                        label: const Text('Tahrirlash'),
+                                      ),
+                                      TextButton.icon(
+                                        onPressed: () => _deleteCustomTemplate(_activeTemplate!),
+                                        icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.redAccent),
+                                        label: const Text("O'chirish", style: TextStyle(color: Colors.redAccent)),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                                 if (_templateSlug == 'custom') ...[
                                   const SizedBox(height: 10),
                                   Row(
@@ -982,6 +1072,462 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                         const SizedBox(height: 24),
                       ],
                     ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LabelTemplateEditorSheet extends StatefulWidget {
+  final HisobchiApiClient api;
+  final Map<String, dynamic>? existing;
+  final void Function(String, {bool isError}) showSnack;
+
+  const _LabelTemplateEditorSheet({
+    required this.api,
+    this.existing,
+    required this.showSnack,
+  });
+
+  @override
+  State<_LabelTemplateEditorSheet> createState() => _LabelTemplateEditorSheetState();
+}
+
+class _LabelTemplateEditorSheetState extends State<_LabelTemplateEditorSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _wCtrl;
+  late final TextEditingController _hCtrl;
+  late final TextEditingController _gapCtrl;
+  late final TextEditingController _headerCtrl;
+  late final TextEditingController _currencyCtrl;
+  late final TextEditingController _artPrefixCtrl;
+
+  bool _rot90 = false;
+  bool _showName = true;
+  bool _showPrice = true;
+  bool _showCurrency = false;
+  bool _showBarcode = true;
+  bool _showArticle = true;
+  bool _showDate = false;
+  bool _showBorder = false;
+
+  double _nameScale = 1.0;
+  double _priceScale = 1.0;
+  double _offsetX = 0.0;
+  double _offsetY = 0.0;
+
+  Uint8List? _previewPng;
+  bool _previewBusy = false;
+  bool _saving = false;
+  Timer? _debounce;
+
+  @override
+  void initState() {
+    super.initState();
+    final ex = widget.existing;
+    final cfg = (ex?['config'] is Map<String, dynamic>)
+        ? (ex!['config'] as Map<String, dynamic>)
+        : <String, dynamic>{};
+
+    _nameCtrl = TextEditingController(text: (ex?['name'] ?? 'Mening cennigim 58×40').toString());
+    _wCtrl = TextEditingController(text: ((ex?['width_mm'] as num?) ?? 58).toStringAsFixed(0));
+    _hCtrl = TextEditingController(text: ((ex?['height_mm'] as num?) ?? 40).toStringAsFixed(0));
+    _gapCtrl = TextEditingController(text: ((ex?['gap_mm'] as num?) ?? 2).toStringAsFixed(0));
+    _headerCtrl = TextEditingController(text: (cfg['header_text'] ?? '').toString());
+    _currencyCtrl = TextEditingController(text: (cfg['currency_text'] ?? "so'm").toString());
+    _artPrefixCtrl = TextEditingController(text: (cfg['article_prefix'] ?? '').toString());
+
+    _rot90 = ((ex?['rotation'] as num?)?.toInt() ?? 0) == 90;
+    _showName = cfg['show_name'] != false;
+    _showPrice = cfg['show_price'] != false;
+    _showCurrency = cfg['show_currency'] == true;
+    _showBarcode = cfg['show_barcode'] != false;
+    _showArticle = cfg['show_article'] != false;
+    _showDate = cfg['show_date'] == true;
+    _showBorder = cfg['show_border'] == true;
+    _nameScale = ((cfg['name_scale'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 1.5);
+    _priceScale = ((cfg['price_scale'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 1.5);
+    _offsetX = ((cfg['offset_x_mm'] as num?)?.toDouble() ?? 0.0).clamp(-5.0, 5.0);
+    _offsetY = ((cfg['offset_y_mm'] as num?)?.toDouble() ?? 0.0).clamp(-5.0, 5.0);
+
+    _refreshPreviewNow();
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _nameCtrl.dispose();
+    _wCtrl.dispose();
+    _hCtrl.dispose();
+    _gapCtrl.dispose();
+    _headerCtrl.dispose();
+    _currencyCtrl.dispose();
+    _artPrefixCtrl.dispose();
+    super.dispose();
+  }
+
+  Map<String, dynamic> _buildConfig() => {
+        'header_text': _headerCtrl.text.trim(),
+        'show_name': _showName,
+        'show_price': _showPrice,
+        'show_currency': _showCurrency,
+        'currency_text': _currencyCtrl.text.trim().isEmpty ? "so'm" : _currencyCtrl.text.trim(),
+        'show_barcode': _showBarcode,
+        'show_article': _showArticle,
+        'article_prefix': _artPrefixCtrl.text.trim(),
+        'show_date': _showDate,
+        'show_border': _showBorder,
+        'name_scale': double.parse(_nameScale.toStringAsFixed(2)),
+        'price_scale': double.parse(_priceScale.toStringAsFixed(2)),
+        'offset_x_mm': double.parse(_offsetX.toStringAsFixed(1)),
+        'offset_y_mm': double.parse(_offsetY.toStringAsFixed(1)),
+      };
+
+  void _schedulePreview() {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 220), _refreshPreviewNow);
+  }
+
+  Future<void> _refreshPreviewNow() async {
+    final w = (double.tryParse(_wCtrl.text.trim()) ?? 58).clamp(20.0, 100.0);
+    final h = (double.tryParse(_hCtrl.text.trim()) ?? 40).clamp(15.0, 120.0);
+    setState(() => _previewBusy = true);
+    try {
+      final png = await widget.api.fetchLabelPreviewPng(
+        name: 'Tovuq qazi | Казы из курицы',
+        price: 97000,
+        barcode: '2100026000001',
+        sku: '10029',
+        templateSlug: 'custom',
+        widthMm: w,
+        heightMm: h,
+        rotation: _rot90 ? 90 : 0,
+        config: _buildConfig(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _previewPng = png;
+        _previewBusy = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _previewBusy = false);
+    }
+  }
+
+  Future<void> _save() async {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      widget.showSnack('Shablon nomini kiriting', isError: true);
+      return;
+    }
+    final w = (double.tryParse(_wCtrl.text.trim()) ?? 58).clamp(20.0, 100.0);
+    final h = (double.tryParse(_hCtrl.text.trim()) ?? 40).clamp(15.0, 120.0);
+    final gap = (double.tryParse(_gapCtrl.text.trim()) ?? 2).clamp(0.0, 10.0);
+    setState(() => _saving = true);
+    try {
+      final exId = (widget.existing?['id'] as num?)?.toInt();
+      final res = exId != null
+          ? await widget.api.updatePrintTemplate(
+              exId,
+              name: name,
+              widthMm: w,
+              heightMm: h,
+              rotation: _rot90 ? 90 : 0,
+              gapMm: gap,
+              config: _buildConfig(),
+            )
+          : await widget.api.createPrintTemplate(
+              name: name,
+              widthMm: w,
+              heightMm: h,
+              rotation: _rot90 ? 90 : 0,
+              gapMm: gap,
+              config: _buildConfig(),
+            );
+      if (!mounted) return;
+      widget.showSnack('✅ Shablon saqlandi: $name');
+      Navigator.pop(context, (res['template'] as Map<String, dynamic>?) ?? <String, dynamic>{});
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      widget.showSnack('Saqlashda xato: $e', isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return DraggableScrollableSheet(
+      initialChildSize: 0.94,
+      minChildSize: 0.65,
+      maxChildSize: 0.98,
+      expand: false,
+      builder: (ctx, sc) => Material(
+        color: cs.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.design_services_rounded),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.existing == null ? '✨ Yangi etiketka shabloni' : '✏️ Shablonni tahrirlash',
+                      style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _saving ? null : _save,
+                    icon: const Icon(Icons.save_rounded, size: 18),
+                    label: Text(_saving ? '...' : 'Saqlash'),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            // Sticky Live Preview
+            Container(
+              width: double.infinity,
+              color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Center(
+                child: Container(
+                  constraints: const BoxConstraints(maxHeight: 155, maxWidth: 260),
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.grey.shade400),
+                  ),
+                  child: _previewBusy && _previewPng == null
+                      ? const SizedBox(width: 180, height: 100, child: Center(child: CircularProgressIndicator()))
+                      : (_previewPng != null
+                          ? Image.memory(_previewPng!, fit: BoxFit.contain)
+                          : const SizedBox(width: 180, height: 100)),
+                ),
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                controller: sc,
+                padding: const EdgeInsets.all(14),
+                children: [
+                  TextField(
+                    controller: _nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Shablon nomi (masalan: Go‘sht 58×40)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _wCtrl,
+                          keyboardType: TextInputType.number,
+                          onChanged: (_) => _schedulePreview(),
+                          decoration: const InputDecoration(
+                            labelText: 'Eni (mm)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _hCtrl,
+                          keyboardType: TextInputType.number,
+                          onChanged: (_) => _schedulePreview(),
+                          decoration: const InputDecoration(
+                            labelText: "Bo'yi (mm)",
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _gapCtrl,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Orasi (mm)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _headerCtrl,
+                    onChanged: (_) => _schedulePreview(),
+                    decoration: const InputDecoration(
+                      labelText: "Tepa sarlavha / Do'kon nomi (ixtiyoriy, masalan: IFTIXOR)",
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      FilterChip(
+                        label: const Text('Nomi'),
+                        selected: _showName,
+                        onSelected: (v) {
+                          setState(() => _showName = v);
+                          _schedulePreview();
+                        },
+                      ),
+                      FilterChip(
+                        label: const Text('Narx'),
+                        selected: _showPrice,
+                        onSelected: (v) {
+                          setState(() => _showPrice = v);
+                          _schedulePreview();
+                        },
+                      ),
+                      FilterChip(
+                        label: const Text("so'm yozuvi"),
+                        selected: _showCurrency,
+                        onSelected: (v) {
+                          setState(() => _showCurrency = v);
+                          _schedulePreview();
+                        },
+                      ),
+                      FilterChip(
+                        label: const Text('Shtrix-kod'),
+                        selected: _showBarcode,
+                        onSelected: (v) {
+                          setState(() => _showBarcode = v);
+                          _schedulePreview();
+                        },
+                      ),
+                      FilterChip(
+                        label: const Text('Artikul'),
+                        selected: _showArticle,
+                        onSelected: (v) {
+                          setState(() => _showArticle = v);
+                          _schedulePreview();
+                        },
+                      ),
+                      FilterChip(
+                        label: const Text('Sana'),
+                        selected: _showDate,
+                        onSelected: (v) {
+                          setState(() => _showDate = v);
+                          _schedulePreview();
+                        },
+                      ),
+                      FilterChip(
+                        label: const Text('Ramka'),
+                        selected: _showBorder,
+                        onSelected: (v) {
+                          setState(() => _showBorder = v);
+                          _schedulePreview();
+                        },
+                      ),
+                      FilterChip(
+                        label: const Text('90° burish'),
+                        selected: _rot90,
+                        onSelected: (v) {
+                          setState(() => _rot90 = v);
+                          _schedulePreview();
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _artPrefixCtrl,
+                          onChanged: (_) => _schedulePreview(),
+                          decoration: const InputDecoration(
+                            labelText: 'Artikul old qo‘shimcha (Art:)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _currencyCtrl,
+                          onChanged: (_) => _schedulePreview(),
+                          decoration: const InputDecoration(
+                            labelText: 'Valyuta',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text('Nomi shrifti: ${(_nameScale * 100).round()}%', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                  Slider(
+                    value: _nameScale,
+                    min: 0.7,
+                    max: 1.5,
+                    divisions: 8,
+                    onChanged: (v) {
+                      setState(() => _nameScale = v);
+                      _schedulePreview();
+                    },
+                  ),
+                  Text('Narx shrifti: ${(_priceScale * 100).round()}%', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                  Slider(
+                    value: _priceScale,
+                    min: 0.7,
+                    max: 1.5,
+                    divisions: 8,
+                    onChanged: (v) {
+                      setState(() => _priceScale = v);
+                      _schedulePreview();
+                    },
+                  ),
+                  Text('Printer chap/o‘ng siljitish (X): ${_offsetX.toStringAsFixed(1)} mm', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                  Slider(
+                    value: _offsetX,
+                    min: -5.0,
+                    max: 5.0,
+                    divisions: 20,
+                    onChanged: (v) {
+                      setState(() => _offsetX = v);
+                      _schedulePreview();
+                    },
+                  ),
+                  Text('Printer tepa/past siljitish (Y): ${_offsetY.toStringAsFixed(1)} mm', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                  Slider(
+                    value: _offsetY,
+                    min: -5.0,
+                    max: 5.0,
+                    divisions: 20,
+                    onChanged: (v) {
+                      setState(() => _offsetY = v);
+                      _schedulePreview();
+                    },
+                  ),
+                  const SizedBox(height: 24),
+                ],
+              ),
             ),
           ],
         ),

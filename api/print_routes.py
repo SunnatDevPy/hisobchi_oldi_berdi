@@ -25,11 +25,12 @@ from api.auth import (
 )
 from config import get_settings
 from database.crud import format_local_dt
-from database.models import PrintJob, PrintPairCode, PrintStation
+from database.models import PrintJob, PrintLabelTemplate, PrintPairCode, PrintStation
 import database.session as db_session_mod
 from services.label_renderer import (
     LABEL_TEMPLATES,
     build_tspl_job_payload,
+    normalize_layout_config,
     render_price_label_png,
     resolve_template_dims,
 )
@@ -72,6 +73,32 @@ def _pick_default_xp365b(printers: List[str], preferred: str = "") -> str:
         if "365" in low or "xprinter" in low or "xp-" in low or "label" in low or "tsc" in low:
             return p
     return printers[0] if printers else preferred
+
+
+def _parse_json_dict(raw: str) -> Dict[str, Any]:
+    try:
+        val = json.loads(raw or "{}")
+        return val if isinstance(val, dict) else {}
+    except Exception:
+        return {}
+
+
+def _serialize_custom_template(tpl: PrintLabelTemplate) -> Dict[str, Any]:
+    cfg = normalize_layout_config(_parse_json_dict(tpl.config_json))
+    return {
+        "id": int(tpl.id),
+        "slug": tpl.slug,
+        "name": tpl.name,
+        "description": f"Shaxsiy {float(tpl.width_mm):g}×{float(tpl.height_mm):g} mm",
+        "width_mm": float(tpl.width_mm),
+        "height_mm": float(tpl.height_mm),
+        "rotation": int(tpl.rotation or 0),
+        "gap_mm": float(tpl.gap_mm or 2.0),
+        "show_article": bool(cfg.get("show_article", True)),
+        "is_default": False,
+        "is_custom": True,
+        "config": cfg,
+    }
 
 
 def _serialize_station(st: PrintStation) -> Dict[str, Any]:
@@ -144,20 +171,39 @@ class LabelPreviewRequest(BaseModel):
     price: float = Field(default=97000, ge=0)
     barcode: str = Field(default="2100026000001", max_length=64)
     sku: str = Field(default="10029", max_length=64)
-    template_slug: str = Field(default="58x40", max_length=32)
+    template_slug: str = Field(default="58x40", max_length=64)
     width_mm: Optional[float] = Field(default=None, ge=20, le=100)
     height_mm: Optional[float] = Field(default=None, ge=15, le=120)
     rotation: Optional[int] = Field(default=None)
+    config: Optional[Dict[str, Any]] = None
+
+
+class LabelTemplateCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    width_mm: float = Field(default=58.0, ge=20, le=100)
+    height_mm: float = Field(default=40.0, ge=15, le=120)
+    rotation: int = Field(default=0)
+    gap_mm: float = Field(default=2.0, ge=0, le=10)
+    config: Dict[str, Any] = Field(default_factory=dict)
+
+
+class LabelTemplateUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    width_mm: Optional[float] = Field(default=None, ge=20, le=100)
+    height_mm: Optional[float] = Field(default=None, ge=15, le=120)
+    rotation: Optional[int] = Field(default=None)
+    gap_mm: Optional[float] = Field(default=None, ge=0, le=10)
+    config: Optional[Dict[str, Any]] = None
 
 
 class PrintJobCreateRequest(BaseModel):
     station_id: int = Field(..., gt=0)
     printer_name: str = Field(default="", max_length=250)
-    template_slug: str = Field(default="58x40", max_length=32)
+    template_slug: str = Field(default="58x40", max_length=64)
     width_mm: Optional[float] = Field(default=None, ge=20, le=100)
     height_mm: Optional[float] = Field(default=None, ge=15, le=120)
     rotation: Optional[int] = Field(default=None)
-    gap_mm: float = Field(default=2.0, ge=0.0, le=10.0)
+    gap_mm: Optional[float] = Field(default=None, ge=0.0, le=10.0)
     items: List[PrintItemInput] = Field(..., min_length=1, max_length=100)
 
 
@@ -212,7 +258,75 @@ def create_print_router() -> APIRouter:
     async def list_print_templates(
         _user: AuthenticatedUser = Depends(get_current_user),
     ) -> dict:
-        return {"templates": [t.to_dict() for t in LABEL_TEMPLATES]}
+        builtins = [{**t.to_dict(), "is_custom": False, "gap_mm": 2.0, "config": normalize_layout_config({}, default_show_article=t.show_article)} for t in LABEL_TEMPLATES]
+        async with db_session_mod.async_session_maker() as db:
+            custom_rows = list(
+                (await db.scalars(select(PrintLabelTemplate).order_by(PrintLabelTemplate.id.asc()))).all()
+            )
+        return {"templates": builtins + [_serialize_custom_template(r) for r in custom_rows]}
+
+    @router.post("/templates")
+    async def create_print_template(
+        payload: LabelTemplateCreateRequest,
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> dict:
+        cfg = normalize_layout_config(payload.config)
+        slug = f"custom-{secrets.token_hex(4)}"
+        async with db_session_mod.async_session_maker() as db:
+            tpl = PrintLabelTemplate(
+                slug=slug,
+                name=payload.name.strip(),
+                width_mm=float(payload.width_mm),
+                height_mm=float(payload.height_mm),
+                rotation=90 if int(payload.rotation or 0) == 90 else 0,
+                gap_mm=float(payload.gap_mm),
+                config_json=json.dumps(cfg, ensure_ascii=False),
+                created_by=user.user_id,
+            )
+            db.add(tpl)
+            await db.commit()
+            await db.refresh(tpl)
+        return {"ok": True, "template": _serialize_custom_template(tpl)}
+
+    @router.patch("/templates/{template_id}")
+    async def update_print_template(
+        template_id: int,
+        payload: LabelTemplateUpdateRequest,
+        _user: AuthenticatedUser = Depends(require_write_user),
+    ) -> dict:
+        async with db_session_mod.async_session_maker() as db:
+            tpl = await db.get(PrintLabelTemplate, template_id)
+            if tpl is None:
+                raise HTTPException(status_code=404, detail="Shablon topilmadi")
+            if payload.name is not None:
+                tpl.name = payload.name.strip()
+            if payload.width_mm is not None:
+                tpl.width_mm = float(payload.width_mm)
+            if payload.height_mm is not None:
+                tpl.height_mm = float(payload.height_mm)
+            if payload.rotation is not None:
+                tpl.rotation = 90 if int(payload.rotation) == 90 else 0
+            if payload.gap_mm is not None:
+                tpl.gap_mm = float(payload.gap_mm)
+            if payload.config is not None:
+                merged = {**_parse_json_dict(tpl.config_json), **payload.config}
+                tpl.config_json = json.dumps(normalize_layout_config(merged), ensure_ascii=False)
+            await db.commit()
+            await db.refresh(tpl)
+        return {"ok": True, "template": _serialize_custom_template(tpl)}
+
+    @router.delete("/templates/{template_id}")
+    async def delete_print_template(
+        template_id: int,
+        _user: AuthenticatedUser = Depends(require_write_user),
+    ) -> dict:
+        async with db_session_mod.async_session_maker() as db:
+            tpl = await db.get(PrintLabelTemplate, template_id)
+            if tpl is None:
+                raise HTTPException(status_code=404, detail="Shablon topilmadi")
+            await db.delete(tpl)
+            await db.commit()
+        return {"ok": True, "deleted_id": template_id}
 
     @router.get("/stations")
     async def list_print_stations(
@@ -293,21 +407,57 @@ def create_print_router() -> APIRouter:
             await db.commit()
         return {"ok": True, "deleted_id": station_id}
 
+    async def _resolve_template_for_render(
+        template_slug: str,
+        width_mm: Optional[float],
+        height_mm: Optional[float],
+        rotation: Optional[int],
+        gap_mm: Optional[float] = None,
+        inline_config: Optional[Dict[str, Any]] = None,
+    ) -> tuple[str, float, float, int, float, Optional[Dict[str, Any]]]:
+        custom_tpl: Optional[PrintLabelTemplate] = None
+        if template_slug and template_slug.startswith("custom-"):
+            async with db_session_mod.async_session_maker() as db:
+                custom_tpl = await db.scalar(
+                    select(PrintLabelTemplate).where(PrintLabelTemplate.slug == template_slug)
+                )
+        if custom_tpl is not None:
+            w = float(width_mm) if (width_mm and width_mm > 0) else float(custom_tpl.width_mm)
+            h = float(height_mm) if (height_mm and height_mm > 0) else float(custom_tpl.height_mm)
+            rot = int(rotation) if rotation is not None else int(custom_tpl.rotation or 0)
+            gap = float(gap_mm) if gap_mm is not None else float(custom_tpl.gap_mm or 2.0)
+            cfg = _parse_json_dict(custom_tpl.config_json)
+            if inline_config:
+                cfg = {**cfg, **inline_config}
+            return custom_tpl.slug, w, h, (90 if rot == 90 else 0), gap, normalize_layout_config(cfg)
+
+        slug, w, h, rot, _ = resolve_template_dims(template_slug, width_mm, height_mm, rotation)
+        gap = float(gap_mm) if gap_mm is not None else 2.0
+        return slug, w, h, rot, gap, (normalize_layout_config(inline_config) if inline_config else None)
+
     @router.post("/preview")
     async def preview_price_label(
         payload: LabelPreviewRequest,
         _user: AuthenticatedUser = Depends(get_current_user),
     ) -> Response:
+        slug, w_mm, h_mm, rot, _gap, cfg = await _resolve_template_for_render(
+            payload.template_slug,
+            payload.width_mm,
+            payload.height_mm,
+            payload.rotation,
+            inline_config=payload.config,
+        )
         png = await asyncio.to_thread(
             render_price_label_png,
             name=payload.name,
             price=payload.price,
             barcode=payload.barcode,
             sku=payload.sku,
-            template_slug=payload.template_slug,
-            width_mm=payload.width_mm,
-            height_mm=payload.height_mm,
-            rotation=payload.rotation,
+            template_slug=slug,
+            width_mm=w_mm,
+            height_mm=h_mm,
+            rotation=rot,
+            layout_config=cfg,
         )
         return Response(content=png, media_type="image/png")
 
@@ -316,8 +466,12 @@ def create_print_router() -> APIRouter:
         payload: PrintJobCreateRequest,
         user: AuthenticatedUser = Depends(require_write_user),
     ) -> dict:
-        slug, w_mm, h_mm, rot, _ = resolve_template_dims(
-            payload.template_slug, payload.width_mm, payload.height_mm, payload.rotation
+        slug, w_mm, h_mm, rot, gap_mm, _cfg = await _resolve_template_for_render(
+            payload.template_slug,
+            payload.width_mm,
+            payload.height_mm,
+            payload.rotation,
+            gap_mm=payload.gap_mm,
         )
         items_list = [
             {
@@ -354,7 +508,7 @@ def create_print_router() -> APIRouter:
                 width_mm=w_mm,
                 height_mm=h_mm,
                 rotation=rot,
-                gap_mm=float(payload.gap_mm),
+                gap_mm=gap_mm,
                 items_json=json.dumps(items_list, ensure_ascii=False),
                 total_labels=total_labels,
                 status="pending",
@@ -541,6 +695,13 @@ def create_print_router() -> APIRouter:
 
             items = _parse_json_list(job.items_json)
             job_data = _serialize_job(job, station_name=st.name)
+            layout_cfg = None
+            if job.template_slug and job.template_slug.startswith("custom-"):
+                ctpl = await db.scalar(
+                    select(PrintLabelTemplate).where(PrintLabelTemplate.slug == job.template_slug)
+                )
+                if ctpl is not None:
+                    layout_cfg = normalize_layout_config(_parse_json_dict(ctpl.config_json))
             tspl_bytes = await asyncio.to_thread(
                 build_tspl_job_payload,
                 items,
@@ -549,6 +710,7 @@ def create_print_router() -> APIRouter:
                 height_mm=float(job.height_mm),
                 rotation=int(job.rotation or 0),
                 gap_mm=float(job.gap_mm or 2.0),
+                layout_config=layout_cfg,
             )
             job_data["tspl_base64"] = base64.b64encode(tspl_bytes).decode("ascii")
             return {"ok": True, "job": job_data}

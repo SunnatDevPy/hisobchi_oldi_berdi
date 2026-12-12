@@ -1823,6 +1823,64 @@ class HisobchiApiClient {
         .toList();
   }
 
+  Future<Map<String, dynamic>> createPrintTemplate({
+    required String name,
+    required double widthMm,
+    required double heightMm,
+    int rotation = 0,
+    double gapMm = 2.0,
+    required Map<String, dynamic> config,
+  }) async {
+    final res = await _http
+        .post(
+          _uri('/print/templates'),
+          headers: _headers(),
+          body: jsonEncode({
+            'name': name,
+            'width_mm': widthMm,
+            'height_mm': heightMm,
+            'rotation': rotation,
+            'gap_mm': gapMm,
+            'config': config,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    return _decodeJson(res);
+  }
+
+  Future<Map<String, dynamic>> updatePrintTemplate(
+    int templateId, {
+    String? name,
+    double? widthMm,
+    double? heightMm,
+    int? rotation,
+    double? gapMm,
+    Map<String, dynamic>? config,
+  }) async {
+    final res = await _http
+        .patch(
+          _uri('/print/templates/$templateId'),
+          headers: _headers(),
+          body: jsonEncode({
+            if (name != null) 'name': name,
+            if (widthMm != null) 'width_mm': widthMm,
+            if (heightMm != null) 'height_mm': heightMm,
+            if (rotation != null) 'rotation': rotation,
+            if (gapMm != null) 'gap_mm': gapMm,
+            if (config != null) 'config': config,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    return _decodeJson(res);
+  }
+
+  Future<void> deletePrintTemplate(int templateId) async {
+    final res = await _http
+        .delete(_uri('/print/templates/$templateId'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    _decodeJson(res);
+  }
+
   Future<List<Map<String, dynamic>>> getPrintStations() async {
     final res = await _http
         .get(_uri('/print/stations'), headers: _headers())
@@ -1880,6 +1938,7 @@ class HisobchiApiClient {
     double? widthMm,
     double? heightMm,
     int? rotation,
+    Map<String, dynamic>? config,
   }) async {
     final res = await _http
         .post(
@@ -1894,6 +1953,7 @@ class HisobchiApiClient {
             if (widthMm != null) 'width_mm': widthMm,
             if (heightMm != null) 'height_mm': heightMm,
             if (rotation != null) 'rotation': rotation,
+            if (config != null) 'config': config,
           }),
         )
         .timeout(const Duration(seconds: 12));

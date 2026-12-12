@@ -6130,6 +6130,44 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
                 r_jobs = await client.get("/print/jobs", headers=user_hdrs)
                 assert r_jobs.status_code == 200
                 assert r_jobs.json()["jobs"][0]["status"] == "done"
+
+                # Custom user-created label template CRUD + live preview + job
+                r_ctpl = await client.post(
+                    "/print/templates",
+                    headers=user_hdrs,
+                    json={
+                        "name": "Iftixor 58x40",
+                        "width_mm": 58,
+                        "height_mm": 40,
+                        "rotation": 0,
+                        "gap_mm": 2,
+                        "config": {
+                            "header_text": "IFTIXOR MARKET",
+                            "show_currency": True,
+                            "show_date": True,
+                            "show_border": True,
+                            "price_scale": 1.1,
+                            "offset_x_mm": 0.5,
+                        },
+                    },
+                )
+                assert r_ctpl.status_code == 200
+                ctpl = r_ctpl.json()["template"]
+                assert ctpl["is_custom"] is True and ctpl["slug"].startswith("custom-")
+                r_cprev = await client.post(
+                    "/print/preview",
+                    headers=user_hdrs,
+                    json={
+                        "name": "Mol go'sht",
+                        "price": 185000,
+                        "barcode": "10562",
+                        "sku": "10562",
+                        "template_slug": ctpl["slug"],
+                    },
+                )
+                assert r_cprev.status_code == 200 and r_cprev.content.startswith(b"\x89PNG")
+                r_cdel = await client.delete(f"/print/templates/{ctpl['id']}", headers=user_hdrs)
+                assert r_cdel.status_code == 200
         finally:
             await eng.dispose()
 

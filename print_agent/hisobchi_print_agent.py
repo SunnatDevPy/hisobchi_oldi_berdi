@@ -18,7 +18,9 @@ import os
 from pathlib import Path
 import platform
 import queue
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -236,14 +238,16 @@ def get_autostart_enabled() -> bool:
         return False
 
 
-def set_autostart_enabled(enabled: bool) -> None:
+def set_autostart_enabled(enabled: bool, target_exe: Optional[str] = None) -> None:
     if sys.platform != "win32":
         return
     import winreg
 
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
-            if getattr(sys, "frozen", False):
+            if target_exe:
+                cmd = f'"{target_exe}"'
+            elif getattr(sys, "frozen", False):
                 cmd = f'"{sys.executable}"'
             else:
                 cmd = f'"{sys.executable}" "{os.path.abspath(__file__)}"'
@@ -253,6 +257,48 @@ def set_autostart_enabled(enabled: bool) -> None:
                 winreg.DeleteValue(key, _RUN_REG_NAME)
             except FileNotFoundError:
                 pass
+
+
+def install_to_windows_user_profile() -> Tuple[str, bool]:
+    """Copy frozen EXE into %LOCALAPPDATA%\\HisobchiPrintAgent, add Desktop shortcut, and enable Auto-Start."""
+    if sys.platform != "win32":
+        raise RuntimeError("Faqat Windows uchun")
+    local_app = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    inst_dir = Path(local_app) / "HisobchiPrintAgent"
+    inst_dir.mkdir(parents=True, exist_ok=True)
+    target_exe = inst_dir / "HisobchiPrintAgent.exe"
+
+    if getattr(sys, "frozen", False):
+        cur_exe = Path(sys.executable).resolve()
+        if cur_exe != target_exe.resolve():
+            shutil.copy2(cur_exe, target_exe)
+        run_target = str(target_exe)
+    else:
+        run_target = ""
+
+    set_autostart_enabled(True, target_exe=run_target or None)
+
+    shortcut_ok = False
+    if run_target:
+        ps = (
+            "$ws = New-Object -ComObject WScript.Shell; "
+            "$lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Hisobchi Print Agent.lnk'); "
+            f"$lnk.TargetPath = '{run_target}'; "
+            f"$lnk.WorkingDirectory = '{inst_dir}'; "
+            "$lnk.Description = 'Hisobchi Remote Thermal Label Printer Agent'; "
+            "$lnk.Save()"
+        )
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                check=True,
+                timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            shortcut_ok = True
+        except Exception:
+            shortcut_ok = False
+    return (run_target or os.path.abspath(__file__)), shortcut_ok
 
 
 # ---------------------------------------------------------------------------
@@ -375,10 +421,15 @@ class PrintAgentApp:
         self.autostart_var = tk.BooleanVar(value=get_autostart_enabled())
         ttk.Checkbutton(
             opt,
-            text="Windows yoqilganda avtomatik ishga tushsin",
+            text="Windows bilan avto-start",
             variable=self.autostart_var,
             command=self._on_autostart_toggle,
         ).pack(side="left")
+        ttk.Button(
+            opt,
+            text="📌 Kompyuterga o'rnatish (Desktop + Avto-start)",
+            command=self._on_install_click,
+        ).pack(side="right")
 
         # Live Log box
         lbox = ttk.LabelFrame(self.root, text="3. Jonli chop etish jurnali")
@@ -456,6 +507,22 @@ class PrintAgentApp:
             )
         except Exception as exc:
             self._log(f"⚠️ Avto-start xatosi: {exc}")
+
+    def _on_install_click(self) -> None:
+        try:
+            path, sc_ok = install_to_windows_user_profile()
+            self.autostart_var.set(True)
+            self._log(f"✅ O'rnatildi: {path}" + (" (+ Desktop yorliq)" if sc_ok else ""))
+            messagebox.showinfo(
+                "O'rnatildi",
+                "✅ Hisobchi Print Agent kompyuterga o'rnatildi!\n\n"
+                "• Ish stolida (Desktop) yorliq yaratildi\n"
+                "• Windows yoqilganda avtomatik ishga tushadi\n"
+                "• Hech qanday qo'shimcha kutubxona kerak emas!",
+            )
+        except Exception as exc:
+            self._log(f"❌ O'rnatish xatosi: {exc}")
+            messagebox.showerror("O'rnatish xatosi", str(exc))
 
     def _on_test_print(self) -> None:
         printer = self.printer_var.get().strip()

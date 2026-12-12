@@ -447,3 +447,22 @@ class PrintJob(Base):
     claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
+
+class PrintLabelTemplate(Base):
+    """User-created custom thermal label template (dimensions + OkaPOS-style layout options)."""
+
+    __tablename__ = "print_label_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    width_mm: Mapped[float] = mapped_column(Numeric(6, 2, asdecimal=False), nullable=False, default=58.0)
+    height_mm: Mapped[float] = mapped_column(Numeric(6, 2, asdecimal=False), nullable=False, default=40.0)
+    rotation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    gap_mm: Mapped[float] = mapped_column(Numeric(5, 2, asdecimal=False), nullable=False, default=2.0)
+    config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
