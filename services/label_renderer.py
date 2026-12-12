@@ -18,10 +18,28 @@ from __future__ import annotations
 import io
 import os
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageFont
+
+try:
+    from config import get_settings as _get_settings
+except Exception:  # pragma: no cover
+    _get_settings = None  # type: ignore[assignment]
+
+
+def _local_today_str() -> str:
+    """Return today's date in Uzbekistan local timezone (default UTC+5) as DD.MM.YYYY."""
+    offset_h = 5
+    if _get_settings is not None:
+        try:
+            offset_h = int(_get_settings().tz_offset_hours)
+        except Exception:
+            offset_h = 5
+    now_local = datetime.now(timezone(timedelta(hours=offset_h)))
+    return now_local.strftime("%d.%m.%Y")
 
 # Xprinter XP-365B native resolution is 203 DPI (8 dots per mm)
 DOTS_PER_MM = 8.0
@@ -161,17 +179,23 @@ _CODE128_STOP = "1100011101011"
 def encode_code128(data: str) -> str:
     """Encode ASCII text into a Code 128 bitstring ('1' = black bar, '0' = white space).
 
-    Automatically selects Code 128C (double-density numeric pairs) for even-length
-    all-digit strings >= 4 characters so narrow 31mm labels stay crisp and scannable.
+    Uses high-density Code 128C numeric pairs for all-digit strings >= 4 chars
+    (and Code 128C + Code B for the trailing odd digit on odd-length numeric codes
+    like 5-digit or 13-digit EAN barcodes) so every barcode stays crisp and scannable
+    at 203 DPI.
     """
     clean = "".join(ch for ch in (data or "").strip() if 32 <= ord(ch) <= 126)
     if not clean:
         return ""
 
-    if clean.isdigit() and len(clean) >= 4 and len(clean) % 2 == 0:
+    if clean.isdigit() and len(clean) >= 4:
         codes = [105]  # Start C
-        for i in range(0, len(clean), 2):
+        even_len = (len(clean) // 2) * 2
+        for i in range(0, even_len, 2):
             codes.append(int(clean[i : i + 2]))
+        if len(clean) % 2 == 1:
+            codes.append(100)  # Switch to Code B for final single digit
+            codes.append(ord(clean[-1]) - 32)
     else:
         codes = [104]  # Start B
         for ch in clean:
@@ -337,7 +361,12 @@ def _draw_barcode(
     w: int,
     h: int,
 ) -> None:
-    """Draw a crisp pixel-aligned Code 128 barcode + human-readable digits underneath."""
+    """Draw a uniform-width Code 128 barcode + human-readable digits underneath.
+
+    Every barcode (regardless of 1, 5, 8, or 13 digits) fills the exact same
+    target box width with crisp run-length-aligned 1-bit monochrome bars so all
+    printed labels look visually identical and remain scannable at 203 DPI.
+    """
     clean = (code_text or "").strip()
     if not clean:
         return
@@ -354,21 +383,36 @@ def _draw_barcode(
 
     bars_h = max(16, h - dh - 4)
     total_modules = len(bits)
-    # Quiet zones (~6 modules left/right)
-    quiet = 6
     avail_w = max(20, w)
-    module_px = max(1, avail_w // (total_modules + quiet * 2))
-    # If barcode still slightly exceeds box at 1px/module, drop quiet zone
-    if total_modules * module_px > avail_w:
-        module_px = 1
-    bc_w = total_modules * module_px
-    start_x = x + max(0, (avail_w - bc_w) // 2)
+    quiet_px = max(6, int(round(avail_w * 0.035)))
+    target_w = max(20, avail_w - 2 * quiet_px)
 
-    cur_x = start_x
-    for bit in bits:
-        if bit == "1":
-            draw.rectangle([cur_x, y, cur_x + module_px - 1, y + bars_h], fill=0)
-        cur_x += module_px
+    # Group consecutive identical bits into runs so scaling never creates internal gaps
+    runs: List[Tuple[str, int, int]] = []
+    run_ch = bits[0]
+    run_start = 0
+    for idx in range(1, total_modules):
+        if bits[idx] != run_ch:
+            runs.append((run_ch, run_start, idx))
+            run_ch = bits[idx]
+            run_start = idx
+    runs.append((run_ch, run_start, total_modules))
+
+    if target_w >= total_modules:
+        scale = target_w / float(total_modules)
+        start_x = x + quiet_px
+    else:
+        # Very long non-numeric code fallback: 1px/module centered
+        scale = 1.0
+        start_x = x + max(0, (avail_w - total_modules) // 2)
+
+    for bit_val, s_mod, e_mod in runs:
+        if bit_val == "1":
+            x0 = start_x + int(round(s_mod * scale))
+            x1 = start_x + int(round(e_mod * scale)) - 1
+            if x1 < x0:
+                x1 = x0
+            draw.rectangle([x0, y, x1, y + bars_h], fill=0)
 
     text_x = x + max(0, (avail_w - dw) // 2)
     text_y = y + bars_h + 2
@@ -400,7 +444,7 @@ def normalize_layout_config(raw: Optional[Dict[str, Any]] = None, *, default_sho
         "show_barcode": bool(cfg.get("show_barcode", True)),
         "show_article": bool(cfg.get("show_article", default_show_article)),
         "article_prefix": str(cfg.get("article_prefix") or "").strip()[:12],
-        "show_date": bool(cfg.get("show_date", False)),
+        "show_date": bool(cfg.get("show_date", True)),
         "show_border": bool(cfg.get("show_border", False)),
         "name_scale": _f("name_scale", 1.0, 0.6, 1.6),
         "price_scale": _f("price_scale", 1.0, 0.6, 1.6),
@@ -427,8 +471,6 @@ def render_price_label_image(
 
     Returns ``(image_mode_1, physical_width_mm, physical_height_mm)``.
     """
-    from datetime import datetime
-
     _slug, w_mm, h_mm, rot, default_show_art = resolve_template_dims(
         template_slug, width_mm, height_mm, rotation
     )
@@ -514,11 +556,11 @@ def render_price_label_image(
         py_pos = price_y + max(0, (price_h - ph) // 2) - 2
         draw.text((px_pos, py_pos), price_str, fill=0, font=price_font)
 
-    # 3) Bottom row: Barcode + optional Artikul + optional Date
+    # 3) Bottom row: Barcode + optional Artikul + optional Date (local Tashkent time)
     bc_val = (barcode or "").strip() or (sku or "").strip()
     art_raw = (sku or "").strip()
     art_val = f"{cfg['article_prefix']}{art_raw}".strip() if art_raw else ""
-    date_str = datetime.now().strftime("%d.%m.%Y") if cfg["show_date"] else ""
+    date_str = _local_today_str() if cfg["show_date"] else ""
 
     bc_h_px = int(round(12.5 * sy * cfg["barcode_height_scale"]))
     bc_y_px = int(round(25.8 * sy)) + oy
@@ -533,7 +575,7 @@ def render_price_label_image(
                 bc_val,
                 x=int(round(1.5 * sx)) + ox,
                 y=bc_y_px,
-                w=int(round(31.5 * sx)),
+                w=int(round(32.5 * sx)),
                 h=bc_h_px,
             )
         else:
@@ -547,19 +589,19 @@ def render_price_label_image(
             )
 
     if has_right_col:
-        right_x = int(round(33.5 * sx)) + ox if cfg["show_barcode"] else int(round(4.0 * sx)) + ox
-        right_w = int(round(23.0 * sx)) if cfg["show_barcode"] else int(round(50.0 * sx))
+        right_x = int(round(34.5 * sx)) + ox if cfg["show_barcode"] else int(round(4.0 * sx)) + ox
+        right_w = int(round(22.0 * sx)) if cfg["show_barcode"] else int(round(50.0 * sx))
         if show_article and art_val and date_str:
             art_font = _fit_single_line_font(
                 draw, art_val, right_w, int(round(5.8 * sy)), max(12, int(round(3.6 * sy))), 10, bold=True
             )
             aw, ah = _measure_text(draw, art_val, art_font)
-            draw.text((right_x + max(0, (right_w - aw) // 2), int(round(26.8 * sy)) + oy), art_val, fill=0, font=art_font)
+            draw.text((right_x + max(0, (right_w - aw) // 2), int(round(26.6 * sy)) + oy), art_val, fill=0, font=art_font)
             dt_font = _fit_single_line_font(
-                draw, date_str, right_w, int(round(4.2 * sy)), max(10, int(round(2.6 * sy))), 9, bold=False
+                draw, date_str, right_w, int(round(4.4 * sy)), max(10, int(round(2.7 * sy))), 9, bold=True
             )
             dw, _ = _measure_text(draw, date_str, dt_font)
-            draw.text((right_x + max(0, (right_w - dw) // 2), int(round(33.4 * sy)) + oy), date_str, fill=0, font=dt_font)
+            draw.text((right_x + max(0, (right_w - dw) // 2), int(round(33.2 * sy)) + oy), date_str, fill=0, font=dt_font)
         elif show_article and art_val:
             art_y = int(round(28.0 * sy)) + oy
             art_h = int(round(9.5 * sy))

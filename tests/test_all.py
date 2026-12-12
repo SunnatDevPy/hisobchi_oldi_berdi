@@ -6251,3 +6251,40 @@ def test_print_agent_security_helpers():
     )
     assert agent_mod.DEFAULT_SERVER_URL not in masked
     assert "[Hisobchi Server]" in masked
+
+
+def test_label_renderer_uniform_barcode_and_default_date():
+    from services.label_renderer import (
+        encode_code128,
+        normalize_layout_config,
+        render_price_label_image,
+    )
+
+    # Default layout shows printed date
+    assert normalize_layout_config()["show_date"] is True
+
+    # Odd 13-digit numeric barcode uses compact Code 128C + Code B (123 modules, not 178)
+    bits_13 = encode_code128("4780012345678")
+    assert len(bits_13) == 123
+
+    # Barcodes of 1, 5, and 13 digits all span the exact same horizontal bounds on 58x40
+    spans = []
+    for code in ("9", "10029", "4780012345678"):
+        mono, _, _ = render_price_label_image(
+            name="Test mahsulot",
+            price=97000,
+            barcode=code,
+            sku=code,
+            template_slug="58x40",
+        )
+        w, h = mono.size
+        # Sample middle horizontal row of the barcode band (left column x < 280)
+        y_mid = int(h * 0.72)
+        px = mono.load()
+        xs = [x for x in range(int(w * 0.6)) if px[x, y_mid] == 0]
+        assert xs, f"No barcode bars drawn for {code}"
+        spans.append((min(xs), max(xs)))
+
+    for left, right in spans[1:]:
+        assert abs(left - spans[0][0]) <= 1
+        assert abs(right - spans[0][1]) <= 1

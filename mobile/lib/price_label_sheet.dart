@@ -1290,7 +1290,7 @@ class _LabelTemplateEditorSheetState extends State<_LabelTemplateEditorSheet> {
   bool _showCurrency = false;
   bool _showBarcode = true;
   bool _showArticle = true;
-  bool _showDate = false;
+  bool _showDate = true;
   bool _showBorder = false;
 
   double _nameScale = 1.0;
@@ -1325,7 +1325,7 @@ class _LabelTemplateEditorSheetState extends State<_LabelTemplateEditorSheet> {
     _showCurrency = cfg['show_currency'] == true;
     _showBarcode = cfg['show_barcode'] != false;
     _showArticle = cfg['show_article'] != false;
-    _showDate = cfg['show_date'] == true;
+    _showDate = ex == null ? true : cfg['show_date'] != false;
     _showBorder = cfg['show_border'] == true;
     _nameScale = ((cfg['name_scale'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 1.5);
     _priceScale = ((cfg['price_scale'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 1.5);
