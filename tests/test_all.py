@@ -5954,3 +5954,183 @@ def test_group_unbind_and_leave_chat_flow(tmp_path, monkeypatch):
             await eng.dispose()
 
     asyncio.run(scenario())
+
+
+def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
+    """Verify OkaPOS 203 DPI label renderer (58x40, 38x58 rotated, custom) + remote print API pairing/claim/complete."""
+    import base64
+    import httpx
+    import api.app as api_app_mod
+    import api.auth as api_auth_mod
+    import database.session as db_sess
+    from bot.auth import clear_role_cache
+    from config import get_settings
+    from services.label_renderer import (
+        build_tspl_job_payload,
+        encode_code128,
+        render_price_label_png,
+    )
+
+    # 1. Code128 + PNG + TSPL2 payload verification (OkaPOS 58x40 & 38x58 90 deg)
+    assert len(encode_code128("2100026000001")) > 50
+    png = render_price_label_png(
+        name="Tovuq qazi | Казы из курицы",
+        price=97000,
+        barcode="2100026000001",
+        sku="10029",
+        template_slug="58x40",
+    )
+    assert png.startswith(b"\x89PNG") and len(png) > 1000
+
+    tspl_58 = build_tspl_job_payload(
+        [{"name": "Tovuq qazi", "price": 97000, "barcode": "10029", "sku": "10029", "qty": 2}],
+        template_slug="58x40",
+    )
+    assert tspl_58.startswith(b"SIZE 58 mm,40 mm\r\nGAP 2 mm,0 mm\r\n")
+    assert b"BITMAP 0,0," in tspl_58 and tspl_58.endswith(b"\r\nPRINT 2,1\r\n")
+
+    tspl_38 = build_tspl_job_payload(
+        [{"name": "Mol go'sht", "price": 185000, "barcode": "10562", "sku": "10562", "qty": 1}],
+        template_slug="38x58",
+    )
+    assert tspl_38.startswith(b"SIZE 38 mm,58 mm\r\n")
+
+    # 2. Full REST API flow: pair-code -> agent/pair -> heartbeat -> preview -> jobs -> claim -> complete
+    monkeypatch.setenv("BOT_TOKEN", "987654:TEST_BOT_REMOTE_PRINT")
+    monkeypatch.setenv("ADMIN_IDS", "111")
+    get_settings.cache_clear()
+    clear_role_cache()
+
+    async def scenario():
+        db_file = tmp_path / "remote_print.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(api_app_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_auth_mod, "async_session_maker", maker)
+        monkeypatch.setattr(db_sess, "async_session_maker", maker)
+
+        try:
+            async with maker() as db:
+                raw_user_token, _ = await api_auth_mod.issue_api_token(
+                    db, user_id=111, device_name="Pytest Phone"
+                )
+            user_hdrs = {"Authorization": f"Bearer {raw_user_token}"}
+            app = api_app_mod.create_api_app()
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                # Templates list
+                r_tpl = await client.get("/print/templates", headers=user_hdrs)
+                assert r_tpl.status_code == 200
+                slugs = [t["slug"] for t in r_tpl.json()["templates"]]
+                assert "58x40" in slugs and "38x58" in slugs and "58x40-oddiy" in slugs
+
+                # Generate 6-digit pairing code
+                r_code = await client.post(
+                    "/print/stations/pair-code",
+                    headers=user_hdrs,
+                    json={"station_name": "Kassa 1 PC"},
+                )
+                assert r_code.status_code == 200
+                pair_code = r_code.json()["code"]
+                assert len(pair_code) == 6 and pair_code.isdigit()
+
+                # Windows agent exchanges pairing code & sends detected USB printers
+                r_pair = await client.post(
+                    "/print/agent/pair",
+                    json={
+                        "code": pair_code,
+                        "pc_name": "DESKTOP-SHOP",
+                        "printers": ["Microsoft Print to PDF", "Xprinter XP-365B"],
+                        "os_info": "Windows 11",
+                        "agent_version": "1.0.0",
+                    },
+                )
+                assert r_pair.status_code == 200
+                pair_data = r_pair.json()
+                assert pair_data["selected_printer"] == "Xprinter XP-365B"
+                station_id = pair_data["station_id"]
+                agent_hdrs = {"X-Print-Agent-Token": pair_data["agent_token"]}
+
+                # Reusing pair code fails
+                r_pair2 = await client.post(
+                    "/print/agent/pair",
+                    json={"code": pair_code, "pc_name": "OTHER"},
+                )
+                assert r_pair2.status_code == 400
+
+                # Phone sees station online with USB printers
+                r_sts = await client.get("/print/stations", headers=user_hdrs)
+                assert r_sts.status_code == 200
+                sts = r_sts.json()["stations"]
+                assert len(sts) == 1 and sts[0]["online"] is True
+                assert "Xprinter XP-365B" in sts[0]["printers"]
+
+                # Phone fetches live PNG preview
+                r_prev = await client.post(
+                    "/print/preview",
+                    headers=user_hdrs,
+                    json={
+                        "name": "Tovuq qazi",
+                        "price": 97000,
+                        "barcode": "10029",
+                        "sku": "10029",
+                        "template_slug": "58x40",
+                    },
+                )
+                assert r_prev.status_code == 200
+                assert r_prev.headers["content-type"].startswith("image/png")
+                assert r_prev.content.startswith(b"\x89PNG")
+
+                # Phone queues print job (2 items = 3 labels)
+                r_job = await client.post(
+                    "/print/jobs",
+                    headers=user_hdrs,
+                    json={
+                        "station_id": station_id,
+                        "printer_name": "Xprinter XP-365B",
+                        "template_slug": "58x40",
+                        "items": [
+                            {"name": "Tovuq qazi", "price": 97000, "barcode": "10029", "sku": "10029", "qty": 2},
+                            {"name": "Holodes OT", "price": 20000, "barcode": "10048", "sku": "10048", "qty": 1},
+                        ],
+                    },
+                )
+                assert r_job.status_code == 200
+                job_id = r_job.json()["job"]["id"]
+                assert r_job.json()["job"]["total_labels"] == 3
+
+                # Agent heartbeat sees 1 pending job
+                r_hb = await client.post(
+                    "/print/agent/heartbeat",
+                    headers=agent_hdrs,
+                    json={"printers": ["Microsoft Print to PDF", "Xprinter XP-365B"]},
+                )
+                assert r_hb.status_code == 200 and r_hb.json()["pending_count"] == 1
+
+                # Agent claims job and receives pre-rendered TSPL2 bytes
+                r_cl = await client.post("/print/agent/claim", headers=agent_hdrs)
+                assert r_cl.status_code == 200
+                claimed = r_cl.json()["job"]
+                assert claimed["id"] == job_id and claimed["printer_name"] == "Xprinter XP-365B"
+                raw_tspl = base64.b64decode(claimed["tspl_base64"])
+                assert b"SIZE 58 mm,40 mm\r\n" in raw_tspl
+                assert b"PRINT 2,1\r\n" in raw_tspl and b"PRINT 1,1\r\n" in raw_tspl
+
+                # Agent marks job done
+                r_done = await client.post(
+                    "/print/agent/complete",
+                    headers=agent_hdrs,
+                    json={"job_id": job_id, "ok": True},
+                )
+                assert r_done.status_code == 200 and r_done.json()["status"] == "done"
+
+                # Phone sees job status == done
+                r_jobs = await client.get("/print/jobs", headers=user_hdrs)
+                assert r_jobs.status_code == 200
+                assert r_jobs.json()["jobs"][0]["status"] == "done"
+        finally:
+            await eng.dispose()
+
+    asyncio.run(scenario())

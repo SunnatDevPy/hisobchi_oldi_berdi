@@ -12,6 +12,7 @@ import 'api_client.dart';
 import 'custom_camera.dart';
 import 'offline_sync.dart';
 import 'platform_bridge.dart';
+import 'price_label_sheet.dart';
 import 'security.dart';
 import 'shift_breakdown.dart';
 import 'staff_report.dart';
@@ -3135,6 +3136,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
     );
   }
 
+  Future<void> _openPriceLabelPrintSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => PriceLabelPrintSheet(
+        api: widget.api,
+        showSnack: _showSnack,
+      ),
+    );
+  }
+
   Future<void> _openSupplierSettingsSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -4615,6 +4628,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
       onOpenNorinPrixod: widget.api.canWrite ? _openNorinPrixodSheet : null,
       onOpenOmborPrixod: widget.api.canWrite ? _openOmborPrixodSheet : null,
       onOpenYesposProducts: _openYesposProductsSheet,
+      onOpenPriceLabels: widget.api.canWrite ? _openPriceLabelPrintSheet : null,
     );
   }
 }
@@ -4632,6 +4646,7 @@ class _SmenaAndReportsView extends StatefulWidget {
   final VoidCallback? onOpenNorinPrixod;
   final VoidCallback? onOpenOmborPrixod;
   final VoidCallback? onOpenYesposProducts;
+  final VoidCallback? onOpenPriceLabels;
 
   const _SmenaAndReportsView({
     required this.summary,
@@ -4646,6 +4661,7 @@ class _SmenaAndReportsView extends StatefulWidget {
     this.onOpenNorinPrixod,
     this.onOpenOmborPrixod,
     this.onOpenYesposProducts,
+    this.onOpenPriceLabels,
   });
 
   @override
@@ -5526,6 +5542,14 @@ class _SmenaAndReportsViewState extends State<_SmenaAndReportsView> {
                     onPressed: widget.onOpenYesposProducts,
                     icon: const Icon(Icons.inventory_2_rounded),
                     label: const Text('YesPOS mahsulotlar'),
+                  ),
+                ],
+                if (widget.onOpenPriceLabels != null) ...[
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    onPressed: widget.onOpenPriceLabels,
+                    icon: const Icon(Icons.print_rounded),
+                    label: const Text('Cennik / Etiketka (XP-365B)'),
                   ),
                 ],
               ],

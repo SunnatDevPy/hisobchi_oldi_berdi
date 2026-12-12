@@ -1,0 +1,688 @@
+"""Hisobchi Print Agent — Standalone Windows USB Thermal Label Print Bridge (Xprinter XP-365B).
+
+Zero third-party dependencies (pure Python stdlib + native Windows ``winspool.drv`` RAW spooler):
+- Auto-detects all installed Windows USB printers (auto-selects Xprinter XP-365B when present)
+- Pairs in 5 seconds via 6-digit code from Hisobchi APK / Web Mini App
+- Polls Hisobchi server over outbound HTTPS (works behind any Wi-Fi/NAT/4G, zero port forwarding)
+- Spools pre-rendered 203 DPI OkaPOS TSPL2 raw bytes directly to the chosen USB printer
+- Built-in "Test etiketka (58x40)" button & Windows Auto-Start toggle
+"""
+
+from __future__ import annotations
+
+import base64
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import platform
+import queue
+import socket
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import messagebox, ttk
+import urllib.error
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+AGENT_VERSION = "1.0.0"
+DEFAULT_SERVER_URL = "https://hisobchi.okaposai.uz"
+POLL_INTERVAL_SEC = 1.5
+HEARTBEAT_INTERVAL_SEC = 10.0
+
+
+def _config_path() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home())
+    cfg_dir = Path(base) / "HisobchiPrintAgent"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    return cfg_dir / "config.json"
+
+
+def load_config() -> Dict[str, Any]:
+    p = _config_path()
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {
+        "server_url": DEFAULT_SERVER_URL,
+        "agent_token": "",
+        "station_id": None,
+        "station_name": socket.gethostname(),
+        "selected_printer": "",
+    }
+
+
+def save_config(cfg: Dict[str, Any]) -> None:
+    p = _config_path()
+    p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Native Windows Spooler (winspool.drv) — Zero pywin32 dependency!
+# ---------------------------------------------------------------------------
+
+PRINTER_ENUM_LOCAL = 0x00000002
+PRINTER_ENUM_CONNECTIONS = 0x00000004
+
+
+class _PRINTER_INFO_4W(ctypes.Structure):
+    _fields_ = [
+        ("pPrinterName", wintypes.LPWSTR),
+        ("pServerName", wintypes.LPWSTR),
+        ("Attributes", wintypes.DWORD),
+    ]
+
+
+class _DOC_INFO_1W(ctypes.Structure):
+    _fields_ = [
+        ("pDocName", wintypes.LPWSTR),
+        ("pOutputFile", wintypes.LPWSTR),
+        ("pDatatype", wintypes.LPWSTR),
+    ]
+
+
+def list_windows_printers() -> List[str]:
+    """Enumerate installed Windows printers via native winspool.drv (EnumPrintersW level 4)."""
+    if sys.platform != "win32":
+        return []
+    winspool = ctypes.WinDLL("winspool.drv", use_last_error=True)
+    EnumPrintersW = winspool.EnumPrintersW
+    EnumPrintersW.argtypes = [
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    EnumPrintersW.restype = wintypes.BOOL
+
+    flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS
+    needed = wintypes.DWORD(0)
+    returned = wintypes.DWORD(0)
+    EnumPrintersW(flags, None, 4, None, 0, ctypes.byref(needed), ctypes.byref(returned))
+    if needed.value == 0:
+        return []
+
+    buf = ctypes.create_string_buffer(needed.value)
+    ok = EnumPrintersW(flags, None, 4, buf, needed.value, ctypes.byref(needed), ctypes.byref(returned))
+    if not ok or returned.value == 0:
+        return []
+
+    arr = ctypes.cast(buf, ctypes.POINTER(_PRINTER_INFO_4W))
+    names: List[str] = []
+    for i in range(returned.value):
+        nm = (arr[i].pPrinterName or "").strip()
+        if nm and nm not in names:
+            names.append(nm)
+    return names
+
+
+def send_raw_bytes_to_printer(printer_name: str, raw_data: bytes, doc_name: str = "Hisobchi Label") -> None:
+    """Send raw TSPL2 bytes directly to a Windows USB thermal printer via winspool.drv RAW spooler."""
+    if sys.platform != "win32":
+        raise RuntimeError("RAW USB chop etish faqat Windows tizimida ishlaydi")
+    if not printer_name:
+        raise ValueError("USB printer tanlanmagan")
+
+    winspool = ctypes.WinDLL("winspool.drv", use_last_error=True)
+    OpenPrinterW = winspool.OpenPrinterW
+    OpenPrinterW.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p]
+    OpenPrinterW.restype = wintypes.BOOL
+
+    ClosePrinter = winspool.ClosePrinter
+    ClosePrinter.argtypes = [wintypes.HANDLE]
+    ClosePrinter.restype = wintypes.BOOL
+
+    StartDocPrinterW = winspool.StartDocPrinterW
+    StartDocPrinterW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(_DOC_INFO_1W)]
+    StartDocPrinterW.restype = wintypes.DWORD
+
+    EndDocPrinter = winspool.EndDocPrinter
+    EndDocPrinter.argtypes = [wintypes.HANDLE]
+    EndDocPrinter.restype = wintypes.BOOL
+
+    StartPagePrinter = winspool.StartPagePrinter
+    StartPagePrinter.argtypes = [wintypes.HANDLE]
+    StartPagePrinter.restype = wintypes.BOOL
+
+    EndPagePrinter = winspool.EndPagePrinter
+    EndPagePrinter.argtypes = [wintypes.HANDLE]
+    EndPagePrinter.restype = wintypes.BOOL
+
+    WritePrinter = winspool.WritePrinter
+    WritePrinter.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    WritePrinter.restype = wintypes.BOOL
+
+    h_printer = wintypes.HANDLE()
+    if not OpenPrinterW(printer_name, ctypes.byref(h_printer), None):
+        err = ctypes.get_last_error()
+        raise RuntimeError(f"Printerni ochib bo'lmadi «{printer_name}» (WinError {err})")
+
+    try:
+        doc_info = _DOC_INFO_1W(doc_name, None, "RAW")
+        job_id = StartDocPrinterW(h_printer, 1, ctypes.byref(doc_info))
+        if job_id == 0:
+            err = ctypes.get_last_error()
+            raise RuntimeError(f"StartDocPrinter xatosi (WinError {err})")
+        try:
+            if not StartPagePrinter(h_printer):
+                err = ctypes.get_last_error()
+                raise RuntimeError(f"StartPagePrinter xatosi (WinError {err})")
+            try:
+                written = wintypes.DWORD(0)
+                if not WritePrinter(h_printer, raw_data, len(raw_data), ctypes.byref(written)):
+                    err = ctypes.get_last_error()
+                    raise RuntimeError(f"WritePrinter xatosi (WinError {err})")
+            finally:
+                EndPagePrinter(h_printer)
+        finally:
+            EndDocPrinter(h_printer)
+    finally:
+        ClosePrinter(h_printer)
+
+
+def build_local_test_tspl() -> bytes:
+    """Simple built-in 58x40 mm TSPL2 test label for XP-365B hardware check."""
+    return (
+        "SIZE 58 mm,40 mm\r\n"
+        "GAP 2 mm,0 mm\r\n"
+        "DIRECTION 1\r\n"
+        "CLS\r\n"
+        'TEXT 35,25,"3",0,1,1,"HISOBCHI PRINT AGENT"\r\n'
+        'TEXT 90,85,"4",0,2,2,"97 000"\r\n'
+        'BARCODE 40,185,"128",70,1,0,2,2,"10029"\r\n'
+        'TEXT 315,215,"3",0,1,1,"10029"\r\n'
+        "PRINT 1,1\r\n"
+    ).encode("ascii")
+
+
+def pick_xp365b(printers: List[str], saved: str = "") -> str:
+    if saved and saved in printers:
+        return saved
+    for p in printers:
+        low = p.lower()
+        if "365" in low or "xprinter" in low or "xp-" in low or "label" in low or "tsc" in low:
+            return p
+    return printers[0] if printers else saved
+
+
+# ---------------------------------------------------------------------------
+# Windows Auto-Start Registry Helper
+# ---------------------------------------------------------------------------
+
+_RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_REG_NAME = "HisobchiPrintAgent"
+
+
+def get_autostart_enabled() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, _RUN_REG_NAME)
+            return bool(str(val or "").strip())
+    except Exception:
+        return False
+
+
+def set_autostart_enabled(enabled: bool) -> None:
+    if sys.platform != "win32":
+        return
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+        if enabled:
+            if getattr(sys, "frozen", False):
+                cmd = f'"{sys.executable}"'
+            else:
+                cmd = f'"{sys.executable}" "{os.path.abspath(__file__)}"'
+            winreg.SetValueEx(key, _RUN_REG_NAME, 0, winreg.REG_SZ, cmd)
+        else:
+            try:
+                winreg.DeleteValue(key, _RUN_REG_NAME)
+            except FileNotFoundError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# HTTP Client (urllib stdlib)
+# ---------------------------------------------------------------------------
+
+
+def _http_post_json(
+    base_url: str,
+    path: str,
+    payload: Dict[str, Any],
+    agent_token: str = "",
+    timeout: float = 15.0,
+) -> Dict[str, Any]:
+    url = base_url.rstrip("/") + path
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if agent_token:
+        headers["X-Print-Agent-Token"] = agent_token
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        detail = err_body
+        try:
+            detail = json.loads(err_body).get("detail", err_body)
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Tkinter Desktop App
+# ---------------------------------------------------------------------------
+
+
+class PrintAgentApp:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title(f"Hisobchi Print Agent v{AGENT_VERSION} (XP-365B)")
+        self.root.geometry("540x520")
+        self.root.minsize(480, 460)
+
+        self.cfg = load_config()
+        self.stop_event = threading.Event()
+        self.ui_queue: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+        self.printers: List[str] = list_windows_printers()
+        self.cfg["selected_printer"] = pick_xp365b(
+            self.printers, str(self.cfg.get("selected_printer") or "")
+        )
+
+        self._build_ui()
+        self._refresh_ui_state()
+        self._log("Dastur ishga tushdi. USB printerlar tekshirildi.")
+        if self.printers:
+            self._log(f"Topilgan printerlar ({len(self.printers)}): {', '.join(self.printers[:4])}")
+        else:
+            self._log("⚠️ Printer topilmadi — XP-365B USB kabelini va drayverini tekshiring.")
+
+        self.worker = threading.Thread(target=self._poll_loop, daemon=True)
+        self.worker.start()
+        self.root.after(150, self._drain_ui_queue)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _build_ui(self) -> None:
+        pad = {"padx": 10, "pady": 6}
+
+        # Top status banner
+        top = ttk.Frame(self.root)
+        top.pack(fill="x", **pad)
+        self.status_lbl = ttk.Label(
+            top, text="🔴 Serverga ulanmagan", font=("Segoe UI", 11, "bold")
+        )
+        self.status_lbl.pack(side="left")
+        self.station_lbl = ttk.Label(top, text="", font=("Segoe UI", 9))
+        self.station_lbl.pack(side="right")
+
+        # Connection / Pairing box
+        conn = ttk.LabelFrame(self.root, text="1. Hisobchi serverga ulash")
+        conn.pack(fill="x", **pad)
+
+        r1 = ttk.Frame(conn)
+        r1.pack(fill="x", padx=8, pady=4)
+        ttk.Label(r1, text="Server:", width=11).pack(side="left")
+        self.url_var = tk.StringVar(value=str(self.cfg.get("server_url") or DEFAULT_SERVER_URL))
+        self.url_entry = ttk.Entry(r1, textvariable=self.url_var)
+        self.url_entry.pack(side="left", fill="x", expand=True)
+
+        r2 = ttk.Frame(conn)
+        r2.pack(fill="x", padx=8, pady=4)
+        ttk.Label(r2, text="6 xonali kod:", width=11).pack(side="left")
+        self.code_var = tk.StringVar()
+        self.code_entry = ttk.Entry(r2, textvariable=self.code_var, width=16, font=("Segoe UI", 11, "bold"))
+        self.code_entry.pack(side="left", padx=(0, 8))
+        self.pair_btn = ttk.Button(r2, text="🔗 Ulash", command=self._on_pair_click)
+        self.pair_btn.pack(side="left", padx=(0, 6))
+        self.unpair_btn = ttk.Button(r2, text="🔌 Uzish", command=self._on_unpair_click)
+        self.unpair_btn.pack(side="left")
+
+        # USB Printer box
+        pbox = ttk.LabelFrame(self.root, text="2. USB Printer (Xprinter XP-365B)")
+        pbox.pack(fill="x", **pad)
+
+        pr = ttk.Frame(pbox)
+        pr.pack(fill="x", padx=8, pady=6)
+        self.printer_var = tk.StringVar(value=str(self.cfg.get("selected_printer") or ""))
+        self.printer_combo = ttk.Combobox(
+            pr, textvariable=self.printer_var, values=self.printers, state="readonly"
+        )
+        self.printer_combo.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.printer_combo.bind("<<ComboboxSelected>>", self._on_printer_selected)
+        ttk.Button(pr, text="🔄 Yangilash", command=self._refresh_printers).pack(side="left", padx=(0, 6))
+        ttk.Button(pr, text="🧪 Test 58×40", command=self._on_test_print).pack(side="left")
+
+        opt = ttk.Frame(pbox)
+        opt.pack(fill="x", padx=8, pady=(0, 6))
+        self.autostart_var = tk.BooleanVar(value=get_autostart_enabled())
+        ttk.Checkbutton(
+            opt,
+            text="Windows yoqilganda avtomatik ishga tushsin",
+            variable=self.autostart_var,
+            command=self._on_autostart_toggle,
+        ).pack(side="left")
+
+        # Live Log box
+        lbox = ttk.LabelFrame(self.root, text="3. Jonli chop etish jurnali")
+        lbox.pack(fill="both", expand=True, **pad)
+        self.log_text = tk.Text(lbox, height=12, state="disabled", font=("Consolas", 9), wrap="word")
+        scroll = ttk.Scrollbar(lbox, command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=scroll.set)
+        self.log_text.pack(side="left", fill="both", expand=True, padx=(6, 0), pady=6)
+        scroll.pack(side="right", fill="y", pady=6)
+
+    def _log(self, msg: str) -> None:
+        stamp = time.strftime("%H:%M:%S")
+        line = f"[{stamp}] {msg}\n"
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", line)
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def _refresh_ui_state(self) -> None:
+        paired = bool(self.cfg.get("agent_token"))
+        if paired:
+            self.code_entry.configure(state="disabled")
+            self.pair_btn.configure(state="disabled")
+            self.unpair_btn.configure(state="normal")
+            self.station_lbl.configure(text=f"🖥 {self.cfg.get('station_name') or ''}")
+        else:
+            self.code_entry.configure(state="normal")
+            self.pair_btn.configure(state="normal")
+            self.unpair_btn.configure(state="disabled")
+            self.status_lbl.configure(text="🔴 Serverga ulanmagan (6 xonali kod kiriting)")
+            self.station_lbl.configure(text="")
+
+    def _refresh_printers(self) -> None:
+        self.printers = list_windows_printers()
+        self.printer_combo.configure(values=self.printers)
+        cur = self.printer_var.get()
+        picked = pick_xp365b(self.printers, cur)
+        self.printer_var.set(picked)
+        self.cfg["selected_printer"] = picked
+        save_config(self.cfg)
+        self._log(f"Printerlar yangilandi ({len(self.printers)} ta). Faol: {picked or 'yoq'}")
+        if self.cfg.get("agent_token"):
+            threading.Thread(target=self._push_selected_printer, args=(picked,), daemon=True).start()
+
+    def _on_printer_selected(self, _event=None) -> None:
+        picked = self.printer_var.get().strip()
+        self.cfg["selected_printer"] = picked
+        save_config(self.cfg)
+        self._log(f"USB printer tanlandi: {picked}")
+        if self.cfg.get("agent_token"):
+            threading.Thread(target=self._push_selected_printer, args=(picked,), daemon=True).start()
+
+    def _push_selected_printer(self, picked: str) -> None:
+        try:
+            _http_post_json(
+                str(self.cfg.get("server_url") or DEFAULT_SERVER_URL),
+                "/print/agent/heartbeat",
+                {
+                    "printers": self.printers,
+                    "selected_printer": picked,
+                    "force_select": True,
+                    "agent_version": AGENT_VERSION,
+                },
+                agent_token=str(self.cfg.get("agent_token") or ""),
+            )
+        except Exception as exc:
+            self.ui_queue.put(("log", f"⚠️ Printerni serverga yuborishda xato: {exc}"))
+
+    def _on_autostart_toggle(self) -> None:
+        try:
+            enabled = bool(self.autostart_var.get())
+            set_autostart_enabled(enabled)
+            self._log(
+                "✅ Windows avto-start YOQILDI." if enabled else "ℹ️ Windows avto-start O'CHIRILDI."
+            )
+        except Exception as exc:
+            self._log(f"⚠️ Avto-start xatosi: {exc}")
+
+    def _on_test_print(self) -> None:
+        printer = self.printer_var.get().strip()
+        if not printer:
+            messagebox.showwarning("Printer yo'q", "Avval USB printerni tanlang!")
+            return
+        try:
+            send_raw_bytes_to_printer(printer, build_local_test_tspl(), doc_name="Hisobchi Test 58x40")
+            self._log(f"🧪 Test 58×40 etiketka «{printer}» ga yuborildi ✅")
+        except Exception as exc:
+            self._log(f"❌ Test chop etish xatosi: {exc}")
+            messagebox.showerror("Chop etish xatosi", str(exc))
+
+    def _on_pair_click(self) -> None:
+        code = self.code_var.get().strip()
+        url = self.url_var.get().strip().rstrip("/")
+        if not code or len(code) < 4:
+            messagebox.showwarning("Kod kerak", "Hisobchi ilovasidan olingan 6 xonali kodni kiriting!")
+            return
+        if not url.startswith("http"):
+            messagebox.showwarning("URL xato", "Server manzili https:// bilan boshlanishi kerak.")
+            return
+
+        self.pair_btn.configure(state="disabled")
+        self._log(f"Serverga ulanilmoqda ({url})...")
+
+        def _do_pair():
+            try:
+                printers = list_windows_printers()
+                selected = pick_xp365b(printers, self.printer_var.get().strip())
+                res = _http_post_json(
+                    url,
+                    "/print/agent/pair",
+                    {
+                        "code": code,
+                        "pc_name": socket.gethostname(),
+                        "printers": printers,
+                        "selected_printer": selected,
+                        "os_info": f"{platform.system()} {platform.release()}",
+                        "agent_version": AGENT_VERSION,
+                    },
+                )
+                self.ui_queue.put(("paired", (url, printers, res)))
+            except Exception as exc:
+                self.ui_queue.put(("pair_error", str(exc)))
+
+        threading.Thread(target=_do_pair, daemon=True).start()
+
+    def _on_unpair_click(self) -> None:
+        if not messagebox.askyesno("Uzish", "Bu kompyuterni serverdan uzishni tasdiqlaysizmi?"):
+            return
+        self.cfg["agent_token"] = ""
+        self.cfg["station_id"] = None
+        save_config(self.cfg)
+        self.code_var.set("")
+        self._refresh_ui_state()
+        self._log("🔌 Serverdan uzildi. Yangi 6 xonali kod bilan qayta ulashingiz mumkin.")
+
+    def _poll_loop(self) -> None:
+        last_hb = 0.0
+        was_online = False
+        while not self.stop_event.is_set():
+            token = str(self.cfg.get("agent_token") or "").strip()
+            base_url = str(self.cfg.get("server_url") or DEFAULT_SERVER_URL).strip()
+            if not token:
+                time.sleep(0.8)
+                continue
+
+            now = time.monotonic()
+            try:
+                # Periodic heartbeat (updates online badge & printer list)
+                if now - last_hb >= HEARTBEAT_INTERVAL_SEC:
+                    printers = list_windows_printers()
+                    hb = _http_post_json(
+                        base_url,
+                        "/print/agent/heartbeat",
+                        {
+                            "printers": printers,
+                            "selected_printer": str(self.cfg.get("selected_printer") or ""),
+                            "force_select": False,
+                            "os_info": f"{platform.system()} {platform.release()}",
+                            "agent_version": AGENT_VERSION,
+                        },
+                        agent_token=token,
+                        timeout=10.0,
+                    )
+                    last_hb = now
+                    srv_printer = str(hb.get("selected_printer") or "").strip()
+                    srv_name = str(hb.get("station_name") or "").strip()
+                    self.ui_queue.put(("hb_ok", (printers, srv_printer, srv_name)))
+                    if not was_online:
+                        was_online = True
+                        self.ui_queue.put(("log", f"🟢 Server bilan aloqa faol ({srv_name})"))
+
+                # Claim next pending print job
+                claimed = _http_post_json(
+                    base_url,
+                    "/print/agent/claim",
+                    {},
+                    agent_token=token,
+                    timeout=15.0,
+                )
+                job = claimed.get("job")
+                if job and isinstance(job, dict):
+                    job_id = int(job["id"])
+                    target_printer = str(
+                        job.get("printer_name") or self.cfg.get("selected_printer") or ""
+                    ).strip()
+                    total_labels = int(job.get("total_labels") or 1)
+                    tpl = str(job.get("template_slug") or "58x40")
+                    tspl_b64 = str(job.get("tspl_base64") or "")
+                    self.ui_queue.put(
+                        ("log", f"📥 Buyruq #{job_id}: {total_labels} ta ({tpl}) → {target_printer}")
+                    )
+                    try:
+                        tspl_bytes = base64.b64decode(tspl_b64)
+                        send_raw_bytes_to_printer(
+                            target_printer,
+                            tspl_bytes,
+                            doc_name=f"Hisobchi Job #{job_id}",
+                        )
+                        _http_post_json(
+                            base_url,
+                            "/print/agent/complete",
+                            {"job_id": job_id, "ok": True},
+                            agent_token=token,
+                            timeout=10.0,
+                        )
+                        self.ui_queue.put(
+                            ("log", f"✅ Buyruq #{job_id} muvaffaqiyatli chop etildi ({total_labels} ta)!")
+                        )
+                    except Exception as p_exc:
+                        err_msg = str(p_exc)
+                        self.ui_queue.put(("log", f"❌ Buyruq #{job_id} xatosi: {err_msg}"))
+                        try:
+                            _http_post_json(
+                                base_url,
+                                "/print/agent/complete",
+                                {"job_id": job_id, "ok": False, "error_message": err_msg[:450]},
+                                agent_token=token,
+                                timeout=10.0,
+                            )
+                        except Exception:
+                            pass
+                    continue  # immediately check if another job is queued
+            except Exception as exc:
+                err_s = str(exc)
+                if "HTTP 401" in err_s:
+                    self.ui_queue.put(("token_revoked", err_s))
+                    was_online = False
+                else:
+                    if was_online:
+                        was_online = False
+                        self.ui_queue.put(("offline", err_s))
+                time.sleep(3.0)
+                continue
+
+            time.sleep(POLL_INTERVAL_SEC)
+
+    def _drain_ui_queue(self) -> None:
+        while True:
+            try:
+                kind, data = self.ui_queue.get_nowait()
+            except queue.Empty:
+                break
+
+            if kind == "log":
+                self._log(str(data))
+            elif kind == "paired":
+                url, printers, res = data
+                self.cfg["server_url"] = url
+                self.cfg["agent_token"] = str(res.get("agent_token") or "")
+                self.cfg["station_id"] = res.get("station_id")
+                self.cfg["station_name"] = str(res.get("station_name") or socket.gethostname())
+                self.cfg["selected_printer"] = str(res.get("selected_printer") or "")
+                save_config(self.cfg)
+                self.printers = printers
+                self.printer_combo.configure(values=printers)
+                if self.cfg["selected_printer"]:
+                    self.printer_var.set(self.cfg["selected_printer"])
+                self._refresh_ui_state()
+                self.status_lbl.configure(text="🟢 Serverga ulangan — chop etishga tayyor!")
+                self._log(f"✅ Ulandi! Kompyuter: {self.cfg['station_name']} • Printer: {self.cfg['selected_printer']}")
+            elif kind == "pair_error":
+                self.pair_btn.configure(state="normal")
+                self._log(f"❌ Ulashda xato: {data}")
+                messagebox.showerror("Ulash xatosi", str(data))
+            elif kind == "hb_ok":
+                printers, srv_printer, srv_name = data
+                if printers:
+                    self.printers = printers
+                    self.printer_combo.configure(values=printers)
+                if srv_printer and srv_printer != self.printer_var.get():
+                    self.printer_var.set(srv_printer)
+                    self.cfg["selected_printer"] = srv_printer
+                    save_config(self.cfg)
+                    self._log(f"📱 Telefondan USB printer o'zgartirildi: {srv_printer}")
+                if srv_name:
+                    self.cfg["station_name"] = srv_name
+                    self.station_lbl.configure(text=f"🖥 {srv_name}")
+                self.status_lbl.configure(text="🟢 Serverga ulangan — chop etishga tayyor!")
+            elif kind == "offline":
+                self.status_lbl.configure(text="🟡 Aloqa uzildi — qayta ulanilmoqda...")
+                self._log(f"⚠️ Aloqa uzildi: {data}")
+            elif kind == "token_revoked":
+                self.cfg["agent_token"] = ""
+                save_config(self.cfg)
+                self._refresh_ui_state()
+                self._log("🔴 Bu kompyuter serverdan o'chirilgan. Yangi kod bilan qayta ulang.")
+
+        if not self.stop_event.is_set():
+            self.root.after(150, self._drain_ui_queue)
+
+    def _on_close(self) -> None:
+        self.stop_event.set()
+        self.root.destroy()
+
+
+def main() -> None:
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("vista")
+    except Exception:
+        pass
+    PrintAgentApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

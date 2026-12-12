@@ -383,3 +383,67 @@ class NorinStickerEntry(Base):
         DateTime(timezone=True), server_default=func.now(), index=True
     )
 
+
+class PrintStation(Base):
+    """Registered Windows/Linux PC print agent connected to local USB thermal printers (e.g. Xprinter XP-365B)."""
+
+    __tablename__ = "print_stations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False, default="Kassa PC")
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    printers_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    selected_printer: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    default_template: Mapped[str] = mapped_column(String(32), nullable=False, default="58x40")
+    os_info: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    agent_version: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class PrintPairCode(Base):
+    """Short-lived 6-digit pairing code to link a Windows Print Agent to Hisobchi cleanly."""
+
+    __tablename__ = "print_pair_codes"
+
+    code: Mapped[str] = mapped_column(String(16), primary_key=True)
+    station_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class PrintJob(Base):
+    """Queued remote thermal label print job dispatched from Phone/Web to a PrintStation USB printer."""
+
+    __tablename__ = "print_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("print_stations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    printer_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    template_slug: Mapped[str] = mapped_column(String(32), nullable=False, default="58x40")
+    width_mm: Mapped[float] = mapped_column(Numeric(6, 2, asdecimal=False), nullable=False, default=58.0)
+    height_mm: Mapped[float] = mapped_column(Numeric(6, 2, asdecimal=False), nullable=False, default=40.0)
+    rotation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    gap_mm: Mapped[float] = mapped_column(Numeric(5, 2, asdecimal=False), nullable=False, default=2.0)
+    items_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    total_labels: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    error_message: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    created_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    created_by_name: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+

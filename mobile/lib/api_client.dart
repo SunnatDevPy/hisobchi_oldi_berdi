@@ -1811,6 +1811,150 @@ class HisobchiApiClient {
     return _decodeJson(res);
   }
 
+  // ── Remote Thermal Label Printing (XP-365B / Windows Print Agent) ──
+
+  Future<List<Map<String, dynamic>>> getPrintTemplates() async {
+    final res = await _http
+        .get(_uri('/print/templates'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    final data = _decodeJson(res);
+    return ((data['templates'] as List?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getPrintStations() async {
+    final res = await _http
+        .get(_uri('/print/stations'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    final data = _decodeJson(res);
+    return ((data['stations'] as List?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> createPrintPairCode({String stationName = ''}) async {
+    final res = await _http
+        .post(
+          _uri('/print/stations/pair-code'),
+          headers: _headers(),
+          body: jsonEncode({'station_name': stationName}),
+        )
+        .timeout(const Duration(seconds: 12));
+    return _decodeJson(res);
+  }
+
+  Future<Map<String, dynamic>> updatePrintStation(
+    int stationId, {
+    String? name,
+    String? selectedPrinter,
+    String? defaultTemplate,
+  }) async {
+    final res = await _http
+        .patch(
+          _uri('/print/stations/$stationId'),
+          headers: _headers(),
+          body: jsonEncode({
+            if (name != null) 'name': name,
+            if (selectedPrinter != null) 'selected_printer': selectedPrinter,
+            if (defaultTemplate != null) 'default_template': defaultTemplate,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    return _decodeJson(res);
+  }
+
+  Future<void> deletePrintStation(int stationId) async {
+    final res = await _http
+        .delete(_uri('/print/stations/$stationId'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    _decodeJson(res);
+  }
+
+  Future<Uint8List> fetchLabelPreviewPng({
+    required String name,
+    required double price,
+    String barcode = '',
+    String sku = '',
+    String templateSlug = '58x40',
+    double? widthMm,
+    double? heightMm,
+    int? rotation,
+  }) async {
+    final res = await _http
+        .post(
+          _uri('/print/preview'),
+          headers: _headers(),
+          body: jsonEncode({
+            'name': name,
+            'price': price,
+            'barcode': barcode,
+            'sku': sku,
+            'template_slug': templateSlug,
+            if (widthMm != null) 'width_mm': widthMm,
+            if (heightMm != null) 'height_mm': heightMm,
+            if (rotation != null) 'rotation': rotation,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw ApiException('Preview xatosi (${res.statusCode})', statusCode: res.statusCode);
+    }
+    return res.bodyBytes;
+  }
+
+  Future<Map<String, dynamic>> createPrintJob({
+    required int stationId,
+    String printerName = '',
+    String templateSlug = '58x40',
+    double? widthMm,
+    double? heightMm,
+    int? rotation,
+    double gapMm = 2.0,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    final res = await _http
+        .post(
+          _uri('/print/jobs'),
+          headers: _headers(),
+          body: jsonEncode({
+            'station_id': stationId,
+            'printer_name': printerName,
+            'template_slug': templateSlug,
+            if (widthMm != null) 'width_mm': widthMm,
+            if (heightMm != null) 'height_mm': heightMm,
+            if (rotation != null) 'rotation': rotation,
+            'gap_mm': gapMm,
+            'items': items,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    return _decodeJson(res);
+  }
+
+  Future<List<Map<String, dynamic>>> getPrintJobs({int? stationId, int limit = 20}) async {
+    final res = await _http
+        .get(
+          _uri('/print/jobs', {
+            if (stationId != null) 'station_id': '$stationId',
+            'limit': '$limit',
+          }),
+          headers: _headers(),
+        )
+        .timeout(const Duration(seconds: 12));
+    final data = _decodeJson(res);
+    return ((data['jobs'] as List?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> retryPrintJob(int jobId) async {
+    final res = await _http
+        .post(_uri('/print/jobs/$jobId/retry'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    return _decodeJson(res);
+  }
+
   Future<Map<String, dynamic>> updateNorinPrices({
     double? otCost,
     double? molCost,

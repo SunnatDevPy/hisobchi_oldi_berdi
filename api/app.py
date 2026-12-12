@@ -3432,4 +3432,8 @@ def create_api_app() -> FastAPI:
             )
         return {"ok": True, "message": "💾 Backup Telegram botingizga yuborildi!"}
 
+    from api.print_routes import create_print_router
+
+    app.include_router(create_print_router())
+
     return app
