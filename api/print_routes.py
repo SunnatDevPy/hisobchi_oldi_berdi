@@ -37,7 +37,8 @@ from services.label_renderer import (
 
 logger = logging.getLogger("hisobot_api.print")
 
-_STATION_ONLINE_TTL_SEC = 30
+# Agent heartbeats every 10s; 45s tolerates a few slow/failed requests on a flaky link
+_STATION_ONLINE_TTL_SEC = 45
 _PAIR_CODE_TTL_MIN = 15
 AGENT_EXE_PATH = BASE_DIR / "data" / "HisobchiPrintAgent.exe"
 AGENT_VERSION_PATH = BASE_DIR / "data" / "print_agent_version.json"

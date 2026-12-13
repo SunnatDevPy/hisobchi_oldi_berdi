@@ -6256,6 +6256,32 @@ def test_print_agent_self_update_gate():
     assert agent_can_self_update("v1.3")
 
 
+def test_print_agent_update_retry_guard():
+    from print_agent import hisobchi_print_agent as agent_mod
+
+    cfg = {}
+    now = 1_000_000.0
+    assert not agent_mod.update_attempt_blocked(cfg, "9.9.9", now)
+    agent_mod.record_update_attempt(cfg, "9.9.9", now)
+    assert cfg["update_attempt"]["count"] == 1
+    assert not agent_mod.update_attempt_blocked(cfg, "9.9.9", now + 60)
+    agent_mod.record_update_attempt(cfg, "9.9.9", now + 1800)
+    assert cfg["update_attempt"]["count"] == 2
+    # Two failed swaps for the same version: pause auto-update for a day
+    assert agent_mod.update_attempt_blocked(cfg, "9.9.9", now + 3600)
+    assert not agent_mod.update_attempt_blocked(cfg, "9.9.9", now + 1800 + agent_mod.UPDATE_RETRY_PAUSE_SEC + 1)
+    # A newer release is tried again immediately
+    assert not agent_mod.update_attempt_blocked(cfg, "9.9.10", now + 3600)
+    # Still on an older build -> marker kept; once at/after the target -> cleared
+    assert agent_mod.clear_update_attempt_if_done(cfg) is False
+    cfg["update_attempt"]["version"] = agent_mod.AGENT_VERSION
+    assert agent_mod.clear_update_attempt_if_done(cfg) is True
+    assert "update_attempt" not in cfg
+    # Garbage in config never crashes or blocks
+    assert not agent_mod.update_attempt_blocked({"update_attempt": "x"}, "1.0.0", now)
+    assert not agent_mod.update_attempt_blocked({"update_attempt": {"version": "1.0.0", "count": "z"}}, "1.0.0", now)
+
+
 def test_print_agent_security_helpers():
     from print_agent import hisobchi_print_agent as agent_mod
 

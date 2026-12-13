@@ -44,7 +44,7 @@ except Exception:
     PilImageDraw = None  # type: ignore[assignment]
     _HAS_TRAY = False
 
-AGENT_VERSION = "1.2.2"
+AGENT_VERSION = "1.2.3"
 _ENCODED_SERVER_B64 = "Mi4uKilgdXUyMyk1ODkyM3Q1MTsqNSk7M3QvIA=="
 
 
@@ -75,6 +75,11 @@ def _mask_server_url(text: str, server_url: str = "") -> str:
 POLL_INTERVAL_SEC = 1.5
 HEARTBEAT_INTERVAL_SEC = 10.0
 UPDATE_CHECK_INTERVAL_SEC = 1800.0  # Check for new agent version every 30 min
+# If the EXE swap keeps failing (file locked, antivirus, ...) the agent restarts on the
+# old version and would download again every 30 min forever. After this many failed
+# attempts for the same target version, auto-update pauses for UPDATE_RETRY_PAUSE_SEC.
+UPDATE_MAX_ATTEMPTS = 2
+UPDATE_RETRY_PAUSE_SEC = 24 * 3600.0
 MAX_TSPL_BYTES = 4 * 1024 * 1024  # 4 MB safety cap
 
 
@@ -481,6 +486,41 @@ def _build_self_replace_ps_script(pid: int, new_exe: Path, cur_exe: Path) -> str
     )
 
 
+def update_attempt_blocked(cfg: Dict[str, Any], target_version: str, now: float) -> bool:
+    """True when auto-update to target_version already failed too often recently."""
+    att = cfg.get("update_attempt")
+    if not isinstance(att, dict) or str(att.get("version") or "") != target_version:
+        return False
+    try:
+        count = int(att.get("count") or 0)
+        at = float(att.get("at") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return count >= UPDATE_MAX_ATTEMPTS and (now - at) < UPDATE_RETRY_PAUSE_SEC
+
+
+def record_update_attempt(cfg: Dict[str, Any], target_version: str, now: float) -> None:
+    att = cfg.get("update_attempt")
+    count = 0
+    if isinstance(att, dict) and str(att.get("version") or "") == target_version:
+        try:
+            count = int(att.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+    cfg["update_attempt"] = {"version": target_version, "count": count + 1, "at": now}
+
+
+def clear_update_attempt_if_done(cfg: Dict[str, Any]) -> bool:
+    """Drop the attempt marker once this build is at (or past) the attempted version."""
+    att = cfg.get("update_attempt")
+    if not isinstance(att, dict):
+        return False
+    if _parse_semver(AGENT_VERSION) >= _parse_semver(str(att.get("version") or "")):
+        cfg.pop("update_attempt", None)
+        return True
+    return False
+
+
 def download_and_verify_update(
     base_url: str,
     agent_token: str,
@@ -545,7 +585,10 @@ def launch_self_replace_and_restart(new_exe: Path) -> None:
             "-EncodedCommand",
             encoded,
         ],
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
+        # CREATE_NO_WINDOW alone: PowerShell gets a hidden console that any child inherits.
+        # (DETACHED_PROCESS would make every console child pop up its own black window.)
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         close_fds=True,
     )
 
@@ -590,6 +633,11 @@ class PrintAgentApp:
         self.root.minsize(480, 430)
 
         self.cfg = load_config()
+        if clear_update_attempt_if_done(self.cfg):
+            try:
+                save_config(self.cfg)
+            except Exception:
+                pass
         self.stop_event = threading.Event()
         self.ui_queue: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
         self.tray_icon = None
@@ -860,6 +908,10 @@ class PrintAgentApp:
                 self.ui_queue.put(("log", f"⬆️ Yangi versiya mavjud: v{srv_ver} (skript rejimida avto-o'rnatilmaydi)"))
                 return
 
+            if not manual and update_attempt_blocked(self.cfg, srv_ver, time.time()):
+                # Swap already failed repeatedly: don't re-download every 30 min.
+                return
+
             self.update_in_progress = True
             self.ui_queue.put(("log", f"⬆️ Yangi versiya topildi: v{AGENT_VERSION} → v{srv_ver}. Yuklanmoqda..."))
             cur_exe = Path(sys.executable).resolve()
@@ -872,6 +924,11 @@ class PrintAgentApp:
                 progress_cb=lambda p: self.ui_queue.put(("log", f"⬇️ Yangilanish yuklanmoqda: {p}%")),
             )
             self.ui_queue.put(("log", f"🔐 SHA-256 tasdiqlandi! v{srv_ver} ga qayta ishga tushirilmoqda..."))
+            record_update_attempt(self.cfg, srv_ver, time.time())
+            try:
+                save_config(self.cfg)
+            except Exception:
+                pass
             launch_self_replace_and_restart(new_exe)
             self.ui_queue.put(("quit_app", None))
         except Exception as exc:
@@ -1119,6 +1176,9 @@ def main() -> None:
         pass
     PrintAgentApp(root, start_in_background=start_bg)
     root.mainloop()
+    # Hard exit: a lingering tray/worker thread must not keep the EXE locked, otherwise the
+    # updater cannot replace it and the relaunched copy exits on the single-instance mutex.
+    os._exit(0)
 
 
 if __name__ == "__main__":
