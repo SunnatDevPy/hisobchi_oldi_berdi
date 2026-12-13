@@ -41,6 +41,25 @@ _STATION_ONLINE_TTL_SEC = 30
 _PAIR_CODE_TTL_MIN = 15
 AGENT_EXE_PATH = BASE_DIR / "data" / "HisobchiPrintAgent.exe"
 AGENT_VERSION_PATH = BASE_DIR / "data" / "print_agent_version.json"
+# Agents older than this have a broken self-updater (1.2.1's cmd.exe swap fails on
+# Cyrillic/space paths, flashes console windows and leaves the agent stopped), so they
+# are never offered an auto-update; they must be reinstalled by hand once.
+MIN_AUTO_UPDATE_FROM = "1.2.2"
+
+
+def _semver(v: str) -> tuple:
+    parts = []
+    for tok in (v or "").strip().lstrip("vV").split(".")[:3]:
+        digits = "".join(ch for ch in tok if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def agent_can_self_update(agent_version: str) -> bool:
+    """False for unknown or too-old agents whose updater must not be triggered."""
+    return bool((agent_version or "").strip()) and _semver(agent_version) >= _semver(MIN_AUTO_UPDATE_FROM)
 
 
 def _read_agent_release_meta() -> Dict[str, Any]:
@@ -788,15 +807,33 @@ def create_print_router() -> APIRouter:
 
     @router.get("/agent/version")
     async def agent_check_version(
-        _station: PrintStation = Depends(_get_agent_station),
+        station: PrintStation = Depends(_get_agent_station),
     ) -> dict:
         meta = await asyncio.to_thread(_read_agent_release_meta)
-        return {"ok": True, **meta}
+        cur = (station.agent_version or "").strip()
+        if meta.get("available") and not agent_can_self_update(cur):
+            newer = _semver(meta.get("version") or "") > _semver(cur)
+            logger.info(
+                "Print agent update withheld: station=%s version=%r (manual reinstall needed for %s)",
+                station.id, cur, meta.get("version"),
+            )
+            return {
+                "ok": True,
+                **meta,
+                "available": False,
+                "manual_update_required": bool(newer),
+                "min_auto_update_from": MIN_AUTO_UPDATE_FROM,
+            }
+        logger.info(
+            "Print agent version check: station=%s version=%r latest=%s", station.id, cur, meta.get("version")
+        )
+        return {"ok": True, **meta, "manual_update_required": False, "min_auto_update_from": MIN_AUTO_UPDATE_FROM}
 
     @router.get("/agent/download")
     async def agent_download_exe(
-        _station: PrintStation = Depends(_get_agent_station),
+        station: PrintStation = Depends(_get_agent_station),
     ) -> FileResponse:
+        logger.info("Print agent download: station=%s version=%r", station.id, station.agent_version)
         if not AGENT_EXE_PATH.is_file():
             raise HTTPException(status_code=404, detail="Print Agent .exe serverda topilmadi")
         return FileResponse(

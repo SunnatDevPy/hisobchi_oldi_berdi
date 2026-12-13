@@ -6180,7 +6180,7 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
                 dummy_sha = hashlib.sha256(dummy_bytes).hexdigest()
                 dummy_exe.write_bytes(dummy_bytes)
                 dummy_meta.write_text(
-                    _json.dumps({"version": "1.2.0", "sha256": dummy_sha, "built_at": "2026-12-12T00:00:00Z"}),
+                    _json.dumps({"version": "1.2.3", "sha256": dummy_sha, "built_at": "2026-12-12T00:00:00Z"}),
                     encoding="utf-8",
                 )
                 monkeypatch.setattr(print_routes_mod, "AGENT_EXE_PATH", dummy_exe)
@@ -6192,12 +6192,35 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
                 r_dl_unauth = await client.get("/print/agent/download")
                 assert r_dl_unauth.status_code == 401
 
-                # Agent-authenticated version & download verified
+                # Old agents (paired as 1.0.0, or 1.2.1 with the broken cmd.exe swap) are never
+                # offered an auto-update: their updater loops and leaves the agent stopped.
+                for old_ver in ("1.0.0", "1.2.1"):
+                    r_hb_old = await client.post(
+                        "/print/agent/heartbeat",
+                        headers=agent_hdrs,
+                        json={"printers": ["Xprinter XP-365B"], "agent_version": old_ver},
+                    )
+                    assert r_hb_old.status_code == 200
+                    r_old = await client.get("/print/agent/version", headers=agent_hdrs)
+                    assert r_old.status_code == 200
+                    old_data = r_old.json()
+                    assert old_data["available"] is False, old_ver
+                    assert old_data["manual_update_required"] is True
+                    assert old_data["min_auto_update_from"] == "1.2.2"
+
+                # Agent-authenticated version & download verified (self-update capable agent)
+                r_hb_new = await client.post(
+                    "/print/agent/heartbeat",
+                    headers=agent_hdrs,
+                    json={"printers": ["Xprinter XP-365B"], "agent_version": "1.2.2"},
+                )
+                assert r_hb_new.status_code == 200
                 r_ver = await client.get("/print/agent/version", headers=agent_hdrs)
                 assert r_ver.status_code == 200
                 ver_data = r_ver.json()
                 assert ver_data["available"] is True
-                assert ver_data["version"] == "1.2.0"
+                assert ver_data["manual_update_required"] is False
+                assert ver_data["version"] == "1.2.3"
                 assert ver_data["sha256"] == dummy_sha
                 assert ver_data["size_bytes"] == len(dummy_bytes)
 
@@ -6220,6 +6243,17 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
             await eng.dispose()
 
     asyncio.run(scenario())
+
+
+def test_print_agent_self_update_gate():
+    from api.print_routes import agent_can_self_update
+
+    assert not agent_can_self_update("")
+    assert not agent_can_self_update("1.2.1")
+    assert not agent_can_self_update("1.0.0")
+    assert agent_can_self_update("1.2.2")
+    assert agent_can_self_update("1.2.10")
+    assert agent_can_self_update("v1.3")
 
 
 def test_print_agent_security_helpers():
