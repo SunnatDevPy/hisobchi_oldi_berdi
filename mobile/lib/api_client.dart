@@ -1985,6 +1985,7 @@ class HisobchiApiClient {
     double? heightMm,
     int? rotation,
     double gapMm = 2.0,
+    Map<String, dynamic>? config,
     required List<Map<String, dynamic>> items,
   }) async {
     final res = await _http
@@ -1999,6 +2000,7 @@ class HisobchiApiClient {
             if (heightMm != null) 'height_mm': heightMm,
             if (rotation != null) 'rotation': rotation,
             'gap_mm': gapMm,
+            if (config != null) 'config': config,
             'items': items,
           }),
         )

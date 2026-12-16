@@ -166,6 +166,13 @@ def upgrade_existing_schema(sync_conn: Connection) -> None:
         if "user_id" not in cols:
             sync_conn.execute(text("ALTER TABLE audit_logs ADD COLUMN user_id BIGINT"))
 
+    if "print_jobs" in tables:
+        cols = {c["name"] for c in inspector.get_columns("print_jobs")}
+        if "layout_config_json" not in cols:
+            sync_conn.execute(
+                text("ALTER TABLE print_jobs ADD COLUMN layout_config_json TEXT NOT NULL DEFAULT ''")
+            )
+
     if "cash_reconciliations" in tables:
         cols = {c["name"] for c in inspector.get_columns("cash_reconciliations")}
         for col_name in ("opening_balance", "cash_in_total", "cash_out_total"):

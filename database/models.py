@@ -435,6 +435,7 @@ class PrintJob(Base):
     height_mm: Mapped[float] = mapped_column(Numeric(6, 2, asdecimal=False), nullable=False, default=40.0)
     rotation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     gap_mm: Mapped[float] = mapped_column(Numeric(5, 2, asdecimal=False), nullable=False, default=2.0)
+    layout_config_json: Mapped[str] = mapped_column(Text, nullable=False, default="")
     items_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     total_labels: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)

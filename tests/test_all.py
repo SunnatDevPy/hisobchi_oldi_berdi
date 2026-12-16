@@ -6020,11 +6020,13 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as client:
-                # Templates list
+                # Templates list + available label fonts
                 r_tpl = await client.get("/print/templates", headers=user_hdrs)
                 assert r_tpl.status_code == 200
                 slugs = [t["slug"] for t in r_tpl.json()["templates"]]
                 assert "58x40" in slugs and "38x58" in slugs and "58x40-oddiy" in slugs
+                font_ids = [f["id"] for f in r_tpl.json().get("fonts", [])]
+                assert {"sans", "condensed", "roboto", "serif", "mono", "italic"}.issubset(set(font_ids))
 
                 # Generate 6-digit pairing code
                 r_code = await client.post(
@@ -6083,7 +6085,7 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
                 assert r_prev.headers["content-type"].startswith("image/png")
                 assert r_prev.content.startswith(b"\x89PNG")
 
-                # Phone queues print job (2 items = 3 labels)
+                # Phone queues print job (2 items = 3 labels) with custom font_family
                 r_job = await client.post(
                     "/print/jobs",
                     headers=user_hdrs,
@@ -6091,6 +6093,7 @@ def test_remote_print_agent_pairing_tspl_and_jobs(tmp_path, monkeypatch):
                         "station_id": station_id,
                         "printer_name": "Xprinter XP-365B",
                         "template_slug": "58x40",
+                        "config": {"font_family": "serif"},
                         "items": [
                             {"name": "Tovuq qazi", "price": 97000, "barcode": "10029", "sku": "10029", "qty": 2},
                             {"name": "Holodes OT", "price": 20000, "barcode": "10048", "sku": "10048", "qty": 1},
@@ -6367,3 +6370,23 @@ def test_label_renderer_uniform_barcode_and_default_date():
     for left, right in spans[1:]:
         assert abs(left - spans[0][0]) <= 1
         assert abs(right - spans[0][1]) <= 1
+
+    # All 6 selectable retail fonts render cleanly and produce valid PNG bytes
+    from services.label_renderer import LABEL_FONTS, render_price_label_png
+
+    pngs = {}
+    for f in LABEL_FONTS:
+        png_bytes = render_price_label_png(
+            name="Tovuq qazi | Казы",
+            price=97000,
+            barcode="10029",
+            sku="10029",
+            template_slug="58x40",
+            layout_config={"font_family": f["id"]},
+        )
+        assert png_bytes.startswith(b"\x89PNG")
+        pngs[f["id"]] = png_bytes
+    # At least serif, mono, and italic render distinctly from default sans
+    assert pngs["serif"] != pngs["sans"]
+    assert pngs["mono"] != pngs["sans"]
+    assert pngs["italic"] != pngs["sans"]

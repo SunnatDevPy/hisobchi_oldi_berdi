@@ -10,6 +10,16 @@ import 'barcode_scanner_dialog.dart';
 
 const String _kLocalCatalogKey = 'hisobchi_local_yespos_catalog_v1';
 const String _kLocalCatalogSyncedKey = 'hisobchi_local_yespos_synced_at_v1';
+const String _kPrintFontKey = 'hisobchi_print_font_v1';
+
+const List<Map<String, String>> _kLabelFonts = [
+  {'id': 'sans', 'name': 'Standart'},
+  {'id': 'condensed', 'name': 'Tor / Yirik'},
+  {'id': 'roboto', 'name': 'Zamonaviy'},
+  {'id': 'serif', 'name': 'Klassik'},
+  {'id': 'mono', 'name': 'Kassa'},
+  {'id': 'italic', 'name': 'Qiyshiq'},
+];
 
 String _normSearch(String s) {
   const cyr = {
@@ -88,6 +98,7 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
   int? _selectedStationId;
   String _selectedPrinter = '';
   String _templateSlug = '58x40';
+  String _fontFamily = 'sans';
   int _customRotation = 0;
 
   final List<_PrintQueueItem> _queue = [];
@@ -123,6 +134,10 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
 
   Future<void> _loadLocalCatalogFromPhone() async {
     final prefs = await SharedPreferences.getInstance();
+    final savedFont = (prefs.getString(_kPrintFontKey) ?? '').trim();
+    if (_kLabelFonts.any((f) => f['id'] == savedFont)) {
+      _fontFamily = savedFont;
+    }
     final raw = prefs.getString(_kLocalCatalogKey);
     final synced = prefs.getString(_kLocalCatalogSyncedKey) ?? '';
     if (raw != null && raw.isNotEmpty) {
@@ -366,6 +381,7 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
         widthMm: wMm,
         heightMm: hMm,
         rotation: isCustom ? _customRotation : null,
+        config: {'font_family': _fontFamily},
       );
       if (!mounted) return;
       setState(() {
@@ -389,19 +405,125 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
     return _PrintQueueItem(name: name, price: price, barcode: barcode, sku: sku, qty: 1);
   }
 
-  void _addProductToQueue(Map<String, dynamic> p) {
+  void _addProductToQueue(Map<String, dynamic> p, {int addQty = 1}) {
     final item = _productToItem(p);
+    final qty = addQty.clamp(1, 500);
     setState(() {
       final existingIdx = _queue.indexWhere(
         (x) => x.name == item.name && x.sku == item.sku && x.price == item.price,
       );
       if (existingIdx >= 0) {
-        _queue[existingIdx].qty += 1;
+        _queue[existingIdx].qty = (_queue[existingIdx].qty + qty).clamp(1, 500);
       } else {
+        item.qty = qty;
         _queue.add(item);
       }
     });
     _refreshPreview();
+  }
+
+  Future<void> _selectFontFamily(String fontId) async {
+    if (_fontFamily == fontId) return;
+    setState(() => _fontFamily = fontId);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kPrintFontKey, fontId);
+    } catch (_) {}
+    _refreshPreview();
+  }
+
+  Future<int?> _showQuantityInputDialog({
+    required String title,
+    required String subtitle,
+    required int initialQty,
+  }) async {
+    final ctrl = TextEditingController(text: '$initialQty');
+    ctrl.selection = TextSelection(baseOffset: 0, extentOffset: ctrl.text.length);
+    final result = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title, style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              subtitle,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12.5, color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: 'Nechta etiketka (1–500)',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onSubmitted: (v) {
+                final parsed = int.tryParse(v.trim());
+                if (parsed != null && parsed >= 1) {
+                  Navigator.pop(ctx, parsed.clamp(1, 500));
+                }
+              },
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                for (final preset in const [1, 5, 10, 20, 50, 100])
+                  ActionChip(
+                    label: Text('$preset ta', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    onPressed: () => Navigator.pop(ctx, preset),
+                  ),
+              ],
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bekor')),
+          FilledButton(
+            onPressed: () {
+              final parsed = int.tryParse(ctrl.text.trim()) ?? initialQty;
+              Navigator.pop(ctx, parsed.clamp(1, 500));
+            },
+            child: const Text('Saqlash'),
+          ),
+        ],
+      ),
+    );
+    return result;
+  }
+
+  Future<void> _editQueueItemQty(int idx) async {
+    if (idx < 0 || idx >= _queue.length) return;
+    final item = _queue[idx];
+    final picked = await _showQuantityInputDialog(
+      title: '🔢 Etiketka sonini kiritish',
+      subtitle: item.name,
+      initialQty: item.qty,
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _queue[idx].qty = picked);
+  }
+
+  Future<void> _addCatalogProductWithQty(Map<String, dynamic> p) async {
+    final name = (p['name'] ?? p['title'] ?? 'Mahsulot').toString().trim();
+    final picked = await _showQuantityInputDialog(
+      title: '🔢 Nechta chop etilsin?',
+      subtitle: name,
+      initialQty: 1,
+    );
+    if (picked == null || !mounted) return;
+    _addProductToQueue(p, addQty: picked);
   }
 
   Future<void> _showManualItemDialog() async {
@@ -581,9 +703,14 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
     try {
       final tpls = await widget.api.getPrintTemplates();
       if (!mounted) return;
+      final savedCfg = saved['config'];
+      final savedFont = (savedCfg is Map ? savedCfg['font_family'] : null)?.toString().trim() ?? '';
       setState(() {
         _templates = tpls;
         _templateSlug = (saved['slug'] ?? _templateSlug).toString();
+        if (_kLabelFonts.any((f) => f['id'] == savedFont)) {
+          _fontFamily = savedFont;
+        }
       });
       _refreshPreview();
     } catch (_) {}
@@ -646,6 +773,7 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
         widthMm: wMm,
         heightMm: hMm,
         rotation: isCustom ? _customRotation : null,
+        config: {'font_family': _fontFamily},
         items: _queue.map((e) => e.toJson()).toList(),
       );
       if (!mounted) return;
@@ -878,7 +1006,16 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                                         ),
                                         selected: _templateSlug == t['slug'],
                                         onSelected: (_) {
-                                          setState(() => _templateSlug = t['slug'].toString());
+                                          final cfg = t['config'];
+                                          final tplFont = (t['is_custom'] == true && cfg is Map)
+                                              ? (cfg['font_family'] ?? '').toString().trim()
+                                              : '';
+                                          setState(() {
+                                            _templateSlug = t['slug'].toString();
+                                            if (_kLabelFonts.any((f) => f['id'] == tplFont)) {
+                                              _fontFamily = tplFont;
+                                            }
+                                          });
                                           _refreshPreview();
                                         },
                                       ),
@@ -890,6 +1027,27 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                                         _refreshPreview();
                                       },
                                     ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                const Text(
+                                  '🔤 Shrift turi',
+                                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                                ),
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final f in _kLabelFonts)
+                                      ChoiceChip(
+                                        label: Text(
+                                          f['name']!,
+                                          style: const TextStyle(fontSize: 12.5),
+                                        ),
+                                        selected: _fontFamily == f['id'],
+                                        onSelected: (_) => _selectFontFamily(f['id']!),
+                                      ),
                                   ],
                                 ),
                                 if (_activeTemplate?['is_custom'] == true) ...[
@@ -1039,9 +1197,27 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                                               });
                                             },
                                           ),
-                                          Text(
-                                            '${_queue[i].qty}',
-                                            style: const TextStyle(fontWeight: FontWeight.w900),
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(8),
+                                            onTap: () => _editQueueItemQty(i),
+                                            child: Container(
+                                              constraints: const BoxConstraints(minWidth: 44),
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                              decoration: BoxDecoration(
+                                                color: cs.surface,
+                                                borderRadius: BorderRadius.circular(8),
+                                                border: Border.all(color: cs.primary.withValues(alpha: 0.55)),
+                                              ),
+                                              child: Text(
+                                                '${_queue[i].qty}',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 14,
+                                                  color: cs.primary,
+                                                ),
+                                              ),
+                                            ),
                                           ),
                                           IconButton(
                                             icon: const Icon(Icons.add_circle_outline, size: 20),
@@ -1181,7 +1357,9 @@ class _PriceLabelPrintSheetState extends State<PriceLabelPrintSheet> {
                                         "${(p['sku'] ?? '').toString().isNotEmpty ? ' • Art: ${p['sku']}' : ''}"
                                         "${(p['barcode'] ?? '').toString().isNotEmpty && p['barcode'] != p['sku'] ? ' • BC: ${p['barcode']}' : ''}",
                                       ),
+                                      onTap: () => _addCatalogProductWithQty(p),
                                       trailing: IconButton(
+                                        tooltip: '+1 qo‘shish',
                                         icon: const Icon(Icons.add_box_rounded),
                                         color: cs.primary,
                                         onPressed: () => _addProductToQueue(p),
@@ -1292,6 +1470,7 @@ class _LabelTemplateEditorSheetState extends State<_LabelTemplateEditorSheet> {
   bool _showArticle = true;
   bool _showDate = true;
   bool _showBorder = false;
+  String _fontFamily = 'sans';
 
   double _nameScale = 1.0;
   double _priceScale = 1.0;
@@ -1327,6 +1506,8 @@ class _LabelTemplateEditorSheetState extends State<_LabelTemplateEditorSheet> {
     _showArticle = cfg['show_article'] != false;
     _showDate = ex == null ? true : cfg['show_date'] != false;
     _showBorder = cfg['show_border'] == true;
+    final exFont = (cfg['font_family'] ?? 'sans').toString().trim();
+    _fontFamily = _kLabelFonts.any((f) => f['id'] == exFont) ? exFont : 'sans';
     _nameScale = ((cfg['name_scale'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 1.5);
     _priceScale = ((cfg['price_scale'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 1.5);
     _offsetX = ((cfg['offset_x_mm'] as num?)?.toDouble() ?? 0.0).clamp(-5.0, 5.0);
@@ -1359,6 +1540,7 @@ class _LabelTemplateEditorSheetState extends State<_LabelTemplateEditorSheet> {
         'article_prefix': _artPrefixCtrl.text.trim(),
         'show_date': _showDate,
         'show_border': _showBorder,
+        'font_family': _fontFamily,
         'name_scale': double.parse(_nameScale.toStringAsFixed(2)),
         'price_scale': double.parse(_priceScale.toStringAsFixed(2)),
         'offset_x_mm': double.parse(_offsetX.toStringAsFixed(1)),
@@ -1560,6 +1742,27 @@ class _LabelTemplateEditorSheetState extends State<_LabelTemplateEditorSheet> {
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    '🔤 Shrift turi',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final f in _kLabelFonts)
+                        ChoiceChip(
+                          label: Text(f['name']!),
+                          selected: _fontFamily == f['id'],
+                          onSelected: (_) {
+                            setState(() => _fontFamily = f['id']!);
+                            _schedulePreview();
+                          },
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 10),
                   Wrap(

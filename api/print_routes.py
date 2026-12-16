@@ -28,6 +28,7 @@ from database.crud import format_local_dt
 from database.models import PrintJob, PrintLabelTemplate, PrintPairCode, PrintStation
 import database.session as db_session_mod
 from services.label_renderer import (
+    LABEL_FONTS,
     LABEL_TEMPLATES,
     build_tspl_job_payload,
     normalize_layout_config,
@@ -257,6 +258,7 @@ class PrintJobCreateRequest(BaseModel):
     height_mm: Optional[float] = Field(default=None, ge=15, le=120)
     rotation: Optional[int] = Field(default=None)
     gap_mm: Optional[float] = Field(default=None, ge=0.0, le=10.0)
+    config: Optional[Dict[str, Any]] = None
     items: List[PrintItemInput] = Field(..., min_length=1, max_length=100)
 
 
@@ -316,7 +318,10 @@ def create_print_router() -> APIRouter:
             custom_rows = list(
                 (await db.scalars(select(PrintLabelTemplate).order_by(PrintLabelTemplate.id.asc()))).all()
             )
-        return {"templates": builtins + [_serialize_custom_template(r) for r in custom_rows]}
+        return {
+            "templates": builtins + [_serialize_custom_template(r) for r in custom_rows],
+            "fonts": list(LABEL_FONTS),
+        }
 
     @router.post("/templates")
     async def create_print_template(
@@ -484,9 +489,16 @@ def create_print_router() -> APIRouter:
                 cfg = {**cfg, **inline_config}
             return custom_tpl.slug, w, h, (90 if rot == 90 else 0), gap, normalize_layout_config(cfg)
 
-        slug, w, h, rot, _ = resolve_template_dims(template_slug, width_mm, height_mm, rotation)
+        slug, w, h, rot, default_show_art = resolve_template_dims(template_slug, width_mm, height_mm, rotation)
         gap = float(gap_mm) if gap_mm is not None else 2.0
-        return slug, w, h, rot, gap, (normalize_layout_config(inline_config) if inline_config else None)
+        return (
+            slug,
+            w,
+            h,
+            rot,
+            gap,
+            (normalize_layout_config(inline_config, default_show_article=default_show_art) if inline_config else None),
+        )
 
     @router.post("/preview")
     async def preview_price_label(
@@ -519,12 +531,13 @@ def create_print_router() -> APIRouter:
         payload: PrintJobCreateRequest,
         user: AuthenticatedUser = Depends(require_write_user),
     ) -> dict:
-        slug, w_mm, h_mm, rot, gap_mm, _cfg = await _resolve_template_for_render(
+        slug, w_mm, h_mm, rot, gap_mm, resolved_cfg = await _resolve_template_for_render(
             payload.template_slug,
             payload.width_mm,
             payload.height_mm,
             payload.rotation,
             gap_mm=payload.gap_mm,
+            inline_config=payload.config,
         )
         items_list = [
             {
@@ -562,6 +575,7 @@ def create_print_router() -> APIRouter:
                 height_mm=h_mm,
                 rotation=rot,
                 gap_mm=gap_mm,
+                layout_config_json=json.dumps(resolved_cfg, ensure_ascii=False) if resolved_cfg else "",
                 items_json=json.dumps(items_list, ensure_ascii=False),
                 total_labels=total_labels,
                 status="pending",
@@ -768,12 +782,19 @@ def create_print_router() -> APIRouter:
             items = _parse_json_list(job.items_json)
             job_data = _serialize_job(job, station_name=st.name)
             layout_cfg = None
+            job_saved_cfg = _parse_json_dict(getattr(job, "layout_config_json", "") or "")
             if job.template_slug and job.template_slug.startswith("custom-"):
                 ctpl = await db.scalar(
                     select(PrintLabelTemplate).where(PrintLabelTemplate.slug == job.template_slug)
                 )
                 if ctpl is not None:
-                    layout_cfg = normalize_layout_config(_parse_json_dict(ctpl.config_json))
+                    merged = {**_parse_json_dict(ctpl.config_json), **job_saved_cfg}
+                    layout_cfg = normalize_layout_config(merged)
+            elif job_saved_cfg:
+                _, _, _, _, default_show_art = resolve_template_dims(
+                    job.template_slug, float(job.width_mm), float(job.height_mm), int(job.rotation or 0)
+                )
+                layout_cfg = normalize_layout_config(job_saved_cfg, default_show_article=default_show_art)
             tspl_bytes = await asyncio.to_thread(
                 build_tspl_job_payload,
                 items,

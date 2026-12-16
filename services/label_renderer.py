@@ -212,43 +212,131 @@ def encode_code128(data: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Font discovery (Linux Docker DejaVu + Windows Arial/Segoe fallback)
+# Font discovery (Linux Docker DejaVu/Liberation/Roboto + Windows fallbacks)
 # ---------------------------------------------------------------------------
 
-_FONT_CACHE: Dict[Tuple[bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+LABEL_FONTS: Tuple[Dict[str, str], ...] = (
+    {"id": "sans", "name": "Standart"},
+    {"id": "condensed", "name": "Tor / Yirik"},
+    {"id": "roboto", "name": "Zamonaviy"},
+    {"id": "serif", "name": "Klassik"},
+    {"id": "mono", "name": "Kassa (Mono)"},
+    {"id": "italic", "name": "Qiyshiq"},
+)
+LABEL_FONT_IDS = frozenset(f["id"] for f in LABEL_FONTS)
+
+_FONT_CANDIDATES: Dict[Tuple[str, bool], List[str]] = {
+    ("sans", True): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+    ],
+    ("sans", False): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+    ],
+    ("condensed", True): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf",
+        "/usr/share/fonts/truetype/roboto/unhinted/RobotoCondensed-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSansNarrow-Bold.ttf",
+        "C:/Windows/Fonts/arialnb.ttf",
+        "C:/Windows/Fonts/bahnschrift.ttf",
+        "C:/Windows/Fonts/impact.ttf",
+    ],
+    ("condensed", False): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed.ttf",
+        "/usr/share/fonts/truetype/roboto/unhinted/RobotoCondensed-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSansNarrow-Regular.ttf",
+        "C:/Windows/Fonts/arialn.ttf",
+        "C:/Windows/Fonts/bahnschrift.ttf",
+    ],
+    ("roboto", True): [
+        "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Bold.ttf",
+        "/usr/share/fonts/truetype/roboto/unhinted/Roboto-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "C:/Windows/Fonts/calibrib.ttf",
+    ],
+    ("roboto", False): [
+        "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Regular.ttf",
+        "/usr/share/fonts/truetype/roboto/unhinted/Roboto-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/calibri.ttf",
+    ],
+    ("serif", True): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf",
+        "C:/Windows/Fonts/georgiab.ttf",
+        "C:/Windows/Fonts/timesbd.ttf",
+    ],
+    ("serif", False): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf",
+        "C:/Windows/Fonts/georgia.ttf",
+        "C:/Windows/Fonts/times.ttf",
+    ],
+    ("mono", True): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationMono-Bold.ttf",
+        "C:/Windows/Fonts/consolab.ttf",
+        "C:/Windows/Fonts/courbd.ttf",
+    ],
+    ("mono", False): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+        "C:/Windows/Fonts/consola.ttf",
+        "C:/Windows/Fonts/cour.ttf",
+    ],
+    ("italic", True): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-BoldItalic.ttf",
+        "C:/Windows/Fonts/arialbi.ttf",
+        "C:/Windows/Fonts/segoeuiz.ttf",
+    ],
+    ("italic", False): [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Italic.ttf",
+        "C:/Windows/Fonts/ariali.ttf",
+        "C:/Windows/Fonts/segoeuii.ttf",
+    ],
+}
+
+_FONT_CACHE: Dict[Tuple[str, bool, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
 
 
-def _find_font_path(bold: bool) -> Optional[str]:
-    candidates = (
-        [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
-            "C:/Windows/Fonts/arialbd.ttf",
-            "C:/Windows/Fonts/segoeuib.ttf",
-            "C:/Windows/Fonts/calibrib.ttf",
-        ]
-        if bold
-        else [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-            "C:/Windows/Fonts/arial.ttf",
-            "C:/Windows/Fonts/segoeui.ttf",
-            "C:/Windows/Fonts/calibri.ttf",
-        ]
-    )
-    for p in candidates:
+def _normalize_font_family(font_family: Optional[str]) -> str:
+    fam = str(font_family or "sans").strip().lower()
+    return fam if fam in LABEL_FONT_IDS else "sans"
+
+
+def _find_font_path(bold: bool, font_family: str = "sans") -> Optional[str]:
+    fam = _normalize_font_family(font_family)
+    for p in _FONT_CANDIDATES.get((fam, bold), ()):
         if os.path.isfile(p):
             return p
+    if fam != "sans":
+        for p in _FONT_CANDIDATES.get(("sans", bold), ()):
+            if os.path.isfile(p):
+                return p
     return None
 
 
-def _get_font(size_px: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def _get_font(
+    size_px: int,
+    bold: bool = True,
+    font_family: str = "sans",
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    fam = _normalize_font_family(font_family)
     sz = max(8, int(round(size_px)))
-    key = (bold, sz)
+    key = (fam, bold, sz)
     cached = _FONT_CACHE.get(key)
     if cached is not None:
         return cached
-    path = _find_font_path(bold)
+    path = _find_font_path(bold, fam)
     if path:
         font = ImageFont.truetype(path, sz)
     else:
@@ -279,13 +367,14 @@ def _wrap_name_lines(
     max_height: int,
     start_px: int,
     min_px: int = 12,
+    font_family: str = "sans",
 ) -> Tuple[List[str], Any]:
     """Fit product name cleanly into up to 2 bold lines inside the top title box."""
     clean = " ".join((text or "").split()).strip() or "Mahsulot"
     words = clean.split(" ")
 
     for sz in range(start_px, min_px - 1, -1):
-        font = _get_font(sz, bold=True)
+        font = _get_font(sz, bold=True, font_family=font_family)
         # Single-line fit
         w1, h1 = _measure_text(draw, clean, font)
         if w1 <= max_width and h1 <= max_height:
@@ -320,7 +409,7 @@ def _wrap_name_lines(
                 return lines, font
 
     # Fallback: truncate to 2 lines at min_px
-    font = _get_font(min_px, bold=True)
+    font = _get_font(min_px, bold=True, font_family=font_family)
     lines = ["", ""]
     idx = 0
     for word in words:
@@ -344,13 +433,14 @@ def _fit_single_line_font(
     start_px: int,
     min_px: int = 12,
     bold: bool = True,
+    font_family: str = "sans",
 ) -> Any:
     for sz in range(start_px, min_px - 1, -2):
-        font = _get_font(sz, bold=bold)
+        font = _get_font(sz, bold=bold, font_family=font_family)
         w, h = _measure_text(draw, text, font)
         if w <= max_width and h <= max_height:
             return font
-    return _get_font(min_px, bold=bold)
+    return _get_font(min_px, bold=bold, font_family=font_family)
 
 
 def _draw_barcode(
@@ -360,6 +450,7 @@ def _draw_barcode(
     y: int,
     w: int,
     h: int,
+    font_family: str = "sans",
 ) -> None:
     """Draw a uniform-width Code 128 barcode + human-readable digits underneath.
 
@@ -374,11 +465,13 @@ def _draw_barcode(
     if not bits:
         return
 
-    digit_font = _get_font(max(10, int(h * 0.22)), bold=False)
+    digit_font = _get_font(max(10, int(h * 0.22)), bold=False, font_family=font_family)
     dw, dh = _measure_text(draw, clean, digit_font)
     # Keep digits nicely inside width
     if dw > w:
-        digit_font = _fit_single_line_font(draw, clean, w, max(10, int(h * 0.24)), max(10, int(h * 0.22)), 9, bold=False)
+        digit_font = _fit_single_line_font(
+            draw, clean, w, max(10, int(h * 0.24)), max(10, int(h * 0.22)), 9, bold=False, font_family=font_family
+        )
         dw, dh = _measure_text(draw, clean, digit_font)
 
     bars_h = max(16, h - dh - 4)
@@ -446,6 +539,7 @@ def normalize_layout_config(raw: Optional[Dict[str, Any]] = None, *, default_sho
         "article_prefix": str(cfg.get("article_prefix") or "").strip()[:12],
         "show_date": bool(cfg.get("show_date", True)),
         "show_border": bool(cfg.get("show_border", False)),
+        "font_family": _normalize_font_family(cfg.get("font_family")),
         "name_scale": _f("name_scale", 1.0, 0.6, 1.6),
         "price_scale": _f("price_scale", 1.0, 0.6, 1.6),
         "barcode_height_scale": _f("barcode_height_scale", 1.0, 0.6, 1.4),
@@ -476,6 +570,7 @@ def render_price_label_image(
     )
     cfg = normalize_layout_config(layout_config, default_show_article=default_show_art)
     show_article = cfg["show_article"]
+    font_family = cfg["font_family"]
 
     W = max(120, int(round(w_mm * dots_per_mm)))
     H = max(90, int(round(h_mm * dots_per_mm)))
@@ -507,7 +602,14 @@ def render_price_label_image(
         hdr_w = int(round(54.0 * sx))
         hdr_h = int(round(3.6 * sy))
         hdr_font = _fit_single_line_font(
-            draw, cfg["header_text"], hdr_w, hdr_h, start_px=max(10, int(round(2.6 * sy))), min_px=9, bold=True
+            draw,
+            cfg["header_text"],
+            hdr_w,
+            hdr_h,
+            start_px=max(10, int(round(2.6 * sy))),
+            min_px=9,
+            bold=True,
+            font_family=font_family,
         )
         hw, hh = _measure_text(draw, cfg["header_text"], hdr_font)
         draw.text((hdr_x + max(0, (hdr_w - hw) // 2), hdr_y), cfg["header_text"], fill=0, font=hdr_font)
@@ -523,7 +625,7 @@ def render_price_label_image(
         name_h = int(round((8.4 if has_header else 10.5) * sy))
         name_start = max(12, int(round(3.6 * sy * cfg["name_scale"] * (0.88 if has_header else 1.0))))
         name_lines, name_font = _wrap_name_lines(
-            draw, name, name_w, name_h, start_px=name_start, min_px=10
+            draw, name, name_w, name_h, start_px=name_start, min_px=10, font_family=font_family
         )
         line_gap = max(2, int(round(0.35 * sy)))
         line_heights = [_measure_text(draw, ln, name_font)[1] for ln in name_lines]
@@ -550,10 +652,14 @@ def render_price_label_image(
             18,
             int(round((11.2 if not show_article else 9.8) * sy * cfg["price_scale"] * (0.9 if has_header else 1.0))),
         )
-        price_font = _fit_single_line_font(draw, price_str, price_w, price_h, price_start, min_px=14, bold=True)
-        pw, ph = _measure_text(draw, price_str, price_font)
-        px_pos = price_x + max(0, (price_w - pw) // 2)
-        py_pos = price_y + max(0, (price_h - ph) // 2) - 2
+        price_font = _fit_single_line_font(
+            draw, price_str, price_w, price_h, price_start, min_px=14, bold=True, font_family=font_family
+        )
+        p_bbox = draw.textbbox((0, 0), price_str, font=price_font)
+        pw = int(p_bbox[2] - p_bbox[0])
+        ph = int(p_bbox[3] - p_bbox[1])
+        px_pos = price_x + max(0, (price_w - pw) // 2) - int(p_bbox[0])
+        py_pos = price_y + max(0, (price_h - ph) // 2) - int(p_bbox[1])
         draw.text((px_pos, py_pos), price_str, fill=0, font=price_font)
 
     # 3) Bottom row: Barcode + optional Artikul + optional Date (local Tashkent time)
@@ -577,6 +683,7 @@ def render_price_label_image(
                 y=bc_y_px,
                 w=int(round(32.5 * sx)),
                 h=bc_h_px,
+                font_family=font_family,
             )
         else:
             _draw_barcode(
@@ -586,6 +693,7 @@ def render_price_label_image(
                 y=bc_y_px,
                 w=int(round(44.0 * sx)),
                 h=bc_h_px,
+                font_family=font_family,
             )
 
     if has_right_col:
@@ -593,12 +701,26 @@ def render_price_label_image(
         right_w = int(round(22.0 * sx)) if cfg["show_barcode"] else int(round(50.0 * sx))
         if show_article and art_val and date_str:
             art_font = _fit_single_line_font(
-                draw, art_val, right_w, int(round(5.8 * sy)), max(12, int(round(3.6 * sy))), 10, bold=True
+                draw,
+                art_val,
+                right_w,
+                int(round(5.8 * sy)),
+                max(12, int(round(3.6 * sy))),
+                10,
+                bold=True,
+                font_family=font_family,
             )
             aw, ah = _measure_text(draw, art_val, art_font)
             draw.text((right_x + max(0, (right_w - aw) // 2), int(round(26.6 * sy)) + oy), art_val, fill=0, font=art_font)
             dt_font = _fit_single_line_font(
-                draw, date_str, right_w, int(round(4.4 * sy)), max(10, int(round(2.7 * sy))), 9, bold=True
+                draw,
+                date_str,
+                right_w,
+                int(round(4.4 * sy)),
+                max(10, int(round(2.7 * sy))),
+                9,
+                bold=True,
+                font_family=font_family,
             )
             dw, _ = _measure_text(draw, date_str, dt_font)
             draw.text((right_x + max(0, (right_w - dw) // 2), int(round(33.2 * sy)) + oy), date_str, fill=0, font=dt_font)
@@ -606,7 +728,14 @@ def render_price_label_image(
             art_y = int(round(28.0 * sy)) + oy
             art_h = int(round(9.5 * sy))
             art_font = _fit_single_line_font(
-                draw, art_val, right_w, art_h, start_px=max(14, int(round(4.0 * sy))), min_px=11, bold=True
+                draw,
+                art_val,
+                right_w,
+                art_h,
+                start_px=max(14, int(round(4.0 * sy))),
+                min_px=11,
+                bold=True,
+                font_family=font_family,
             )
             aw, ah = _measure_text(draw, art_val, art_font)
             draw.text(
@@ -619,7 +748,14 @@ def render_price_label_image(
             dt_y = int(round(29.0 * sy)) + oy
             dt_h = int(round(8.0 * sy))
             dt_font = _fit_single_line_font(
-                draw, date_str, right_w, dt_h, start_px=max(11, int(round(3.0 * sy))), min_px=9, bold=True
+                draw,
+                date_str,
+                right_w,
+                dt_h,
+                start_px=max(11, int(round(3.0 * sy))),
+                min_px=9,
+                bold=True,
+                font_family=font_family,
             )
             dw, dh = _measure_text(draw, date_str, dt_font)
             draw.text(
