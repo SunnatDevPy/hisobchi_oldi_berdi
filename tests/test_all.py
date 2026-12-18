@@ -6390,3 +6390,45 @@ def test_label_renderer_uniform_barcode_and_default_date():
     assert pngs["serif"] != pngs["sans"]
     assert pngs["mono"] != pngs["sans"]
     assert pngs["italic"] != pngs["sans"]
+
+
+def test_gemini_fallback_chain_recovers_from_503_and_uses_header_auth(monkeypatch):
+    import services.gemini_ai as ai_mod
+    from config import get_settings
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-flash-lite-latest")
+    get_settings.cache_clear()
+
+    seen_calls = []
+
+    class FakeClient:
+        async def post(self, url, *, headers=None, params=None, json=None):
+            seen_calls.append((url, headers or {}, params))
+            req = httpx.Request("POST", url)
+            if "gemini-flash-lite-latest" in url:
+                return httpx.Response(503, request=req, json={"error": {"code": 503}})
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}],
+                    "usageMetadata": {"totalTokenCount": 42},
+                },
+            )
+
+    async def fast_sleep(_sec):
+        return None
+
+    monkeypatch.setattr(ai_mod, "_get_http_client", lambda: FakeClient())
+    monkeypatch.setattr(ai_mod.asyncio, "sleep", fast_sleep)
+
+    parsed, usage, used_model = asyncio.run(ai_mod._call_gemini([{"text": "hi"}]))
+    assert parsed == {"ok": True}
+    assert usage["totalTokenCount"] == 42
+    assert used_model == "gemini-3.1-flash-lite"
+    # API key is passed only via x-goog-api-key header, never in URL query params
+    for url, hdrs, params in seen_calls:
+        assert "key=" not in url
+        assert params is None
+        assert hdrs.get("x-goog-api-key") == "secret-test-key"

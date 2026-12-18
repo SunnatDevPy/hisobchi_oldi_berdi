@@ -337,19 +337,20 @@ async def _post_gemini_request(
     if response_schema is not None:
         gen_cfg["responseSchema"] = response_schema
 
+    headers = {"x-goog-api-key": api_key}
     resp = await client.post(
-        url, params={"key": api_key}, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}
+        url, headers=headers, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}
     )
     if resp.status_code == 400 and "thinkingConfig" in gen_cfg:
         _NO_THINKING_MODELS.add(model_name)
         gen_cfg.pop("thinkingConfig", None)
         resp = await client.post(
-            url, params={"key": api_key}, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}
+            url, headers=headers, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}
         )
     if resp.status_code == 400 and "responseSchema" in gen_cfg:
         gen_cfg.pop("responseSchema", None)
         resp = await client.post(
-            url, params={"key": api_key}, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}
+            url, headers=headers, json={"contents": [{"parts": parts}], "generationConfig": gen_cfg}
         )
     return resp
 
@@ -368,8 +369,9 @@ async def _call_gemini(
     for m in (
         settings.GEMINI_MODEL,
         "gemini-flash-lite-latest",
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
     ):
         if m and m not in models:
             models.append(m)
