@@ -6393,6 +6393,7 @@ def test_label_renderer_uniform_barcode_and_default_date():
 
 
 def test_gemini_fallback_chain_recovers_from_503_and_uses_header_auth(monkeypatch):
+    import httpx
     import services.gemini_ai as ai_mod
     from config import get_settings
 
