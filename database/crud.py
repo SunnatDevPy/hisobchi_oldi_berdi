@@ -30,6 +30,7 @@ from database.models import (
     SupplierConfig,
     SupplierDebt,
     SupplierMergeLog,
+    SupplierReturn,
     UserRole,
     StaffProfile,
 )
@@ -62,12 +63,24 @@ def today_iso() -> str:
 
 
 VALID_PAYMENT_METHODS = ("cash", "card", "transfer", "kassa")
+VALID_RETURN_MODES = ("cash_refund", "nakladnoy")
+VALID_REFUND_METHODS = ("cash", "card", "transfer", "offset")
 
 
 def normalize_payment_method(payment_method: Optional[str]) -> str:
     """Normalize payment_method to one of cash | card | transfer | kassa (defaults to cash)."""
     val = (payment_method or "cash").strip().lower()
     return val if val in VALID_PAYMENT_METHODS else "cash"
+
+
+def normalize_return_mode(return_mode: Optional[str]) -> str:
+    val = (return_mode or "cash_refund").strip().lower()
+    return val if val in VALID_RETURN_MODES else "cash_refund"
+
+
+def normalize_refund_method(refund_method: Optional[str]) -> str:
+    val = (refund_method or "cash").strip().lower()
+    return val if val in VALID_REFUND_METHODS else "cash"
 
 
 @dataclass
@@ -104,6 +117,13 @@ class SessionSummary:
     settled_later_nakladnoys: List[NakladnoyPayment] = field(default_factory=list)
     # {payment_id: paid_on report_date} for settled_later_nakladnoys.
     settled_later_paid_dates: Dict[int, str] = field(default_factory=dict)
+    # Supplier returns (vozvrat) recorded during this session.
+    supplier_returns: List[SupplierReturn] = field(default_factory=list)
+    supplier_return_cash_today: float = 0.0
+    supplier_return_card_today: float = 0.0
+    supplier_return_transfer_today: float = 0.0
+    supplier_return_offset_today: float = 0.0
+    supplier_return_total_today: float = 0.0
 
 
 _DEBT_PAID_TAG_RE = re.compile(r"Qarz \((\d{4}-\d{2}-\d{2})\) to'landi")
@@ -548,13 +568,25 @@ async def _sync_session_expected_cash(db: AsyncSession, session_id: int) -> None
         )
         or 0.0
     )
+    ret_cash = float(
+        await db.scalar(
+            select(func.coalesce(func.sum(SupplierReturn.amount), 0)).where(
+                SupplierReturn.session_id == session_id,
+                SupplierReturn.is_deleted.is_(False),
+                SupplierReturn.refund_method == "cash",
+            )
+        )
+        or 0.0
+    )
     opening = float(sess.opening_balance or 0.0)
     main_in = float(tx_sums.get("main") or 0.0)
     main_return = float(tx_sums.get("main_return") or 0.0)
     kassa_debt = float(tx_sums.get("kassa_debt") or 0.0)
     kassa_repay = float(tx_sums.get("kassa_repay") or 0.0)
     expense_out = float(tx_sums.get("expense") or 0.0)
-    expected_cash = opening + main_in - main_return + kassa_debt - kassa_repay - expense_out - cash_spent
+    expected_cash = (
+        opening + main_in - main_return + kassa_debt - kassa_repay + ret_cash - expense_out - cash_spent
+    )
 
     if abs(float(sess.expected_cash or 0.0) - expected_cash) > 0.001:
         sess.expected_cash = expected_cash
@@ -614,13 +646,41 @@ async def compute_session_summary(
     ]
     debt_nakladnoys = [n for n in all_confirmed if n.is_debt]
 
+    sup_returns = list(
+        (
+            await db.scalars(
+                select(SupplierReturn)
+                .where(
+                    SupplierReturn.session_id == session_id,
+                    SupplierReturn.is_deleted.is_(False),
+                )
+                .order_by(SupplierReturn.id)
+            )
+        ).all()
+    )
+    sup_ret_cash = sum(
+        float(r.amount) for r in sup_returns if normalize_refund_method(r.refund_method) == "cash"
+    )
+    sup_ret_card = sum(
+        float(r.amount) for r in sup_returns if normalize_refund_method(r.refund_method) == "card"
+    )
+    sup_ret_transfer = sum(
+        float(r.amount) for r in sup_returns if normalize_refund_method(r.refund_method) == "transfer"
+    )
+    sup_ret_offset = sum(
+        float(r.amount) for r in sup_returns if normalize_refund_method(r.refund_method) == "offset"
+    )
+    sup_ret_total = sup_ret_cash + sup_ret_card + sup_ret_transfer + sup_ret_offset
+
     opening = float(sess.opening_balance or 0.0)
     main_in = sum(t.amount for t in txs if t.source_type == "main")
     main_return_today = sum(t.amount for t in txs if t.source_type == "main_return")
     kassa_debt_today = sum(t.amount for t in txs if t.source_type == "kassa_debt")
     kassa_repay_today = sum(t.amount for t in txs if t.source_type == "kassa_repay")
     expense_today = sum(t.amount for t in txs if t.source_type == "expense")
-    total_available_inflow = opening + main_in - main_return_today + kassa_debt_today - kassa_repay_today
+    total_available_inflow = (
+        opening + main_in - main_return_today + kassa_debt_today - kassa_repay_today + sup_ret_cash
+    )
     total_nakladnoy_spent = sum(n.amount for n in nakladnoys)
     total_card_spent = sum(
         n.amount
@@ -775,6 +835,12 @@ async def compute_session_summary(
         payment_origin=origin_map,
         settled_later_nakladnoys=settled_later_naks,
         settled_later_paid_dates=settled_later_paid_dates,
+        supplier_returns=sup_returns,
+        supplier_return_cash_today=sup_ret_cash,
+        supplier_return_card_today=sup_ret_card,
+        supplier_return_transfer_today=sup_ret_transfer,
+        supplier_return_offset_today=sup_ret_offset,
+        supplier_return_total_today=sup_ret_total,
     )
 
 
@@ -1462,6 +1528,7 @@ async def create_cash_reconciliation(
         - summary.main_return_today
         + summary.kassa_debt_today
         - summary.kassa_repay_today
+        + summary.supplier_return_cash_today
     )
     cash_out = float(summary.total_nakladnoy_spent + summary.expense_today)
     expected = float(summary.expected_cash)
@@ -1522,7 +1589,19 @@ async def _session_cash_flow_snapshot(
         )
         or 0.0
     )
-    return opening, main_in - main_ret + k_debt - k_repay, cash_spent + expense
+    ret_cash = float(
+        (
+            await db.scalar(
+                select(func.coalesce(func.sum(SupplierReturn.amount), 0.0)).where(
+                    SupplierReturn.session_id == session_id,
+                    SupplierReturn.is_deleted.is_(False),
+                    SupplierReturn.refund_method == "cash",
+                )
+            )
+        )
+        or 0.0
+    )
+    return opening, main_in - main_ret + k_debt - k_repay + ret_cash, cash_spent + expense
 
 
 async def get_cash_reconciliations_report(
@@ -1738,6 +1817,7 @@ async def close_cash_session(
         - summary.main_return_today
         + summary.kassa_debt_today
         - summary.kassa_repay_today
+        + summary.supplier_return_cash_today
     )
     cash_out = float(summary.total_nakladnoy_spent + summary.expense_today)
     expected = float(summary.expected_cash)
@@ -3132,6 +3212,27 @@ async def get_range_report_data(
             rec_rows.append((rec, eff_date))
             active_sess_ids.add(int(sess.id))
 
+    cand_rets = list(
+        (
+            await db.execute(
+                select(SupplierReturn, DailyCashSession)
+                .join(DailyCashSession, DailyCashSession.id == SupplierReturn.session_id)
+                .where(
+                    SupplierReturn.is_deleted.is_(False),
+                    DailyCashSession.report_date >= lower_bound,
+                    DailyCashSession.report_date <= date_to,
+                )
+                .order_by(SupplierReturn.id)
+            )
+        ).all()
+    )
+    ret_rows: List[Tuple[SupplierReturn, str]] = []
+    for sr, sess in cand_rets:
+        eff_date = effective_tx_local_date(sr.created_at, sess)
+        if date_from <= eff_date <= date_to:
+            ret_rows.append((sr, eff_date))
+            active_sess_ids.add(int(sess.id))
+
     sessions = [
         s
         for s in cand_sessions
@@ -3143,16 +3244,18 @@ async def get_range_report_data(
         "sessions": sessions,
         "nakladnoys": nak_rows,
         "cash_txs": cash_rows,
+        "supplier_returns": ret_rows,
         "reconciliations": rec_rows,
         "kassa_stats": kassa_stats,
     }
 
 
 async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) -> dict:
-    """Compute aggregated spending & top suppliers statistics for [date_from, date_to]."""
+    """Compute aggregated spending, supplier returns & top suppliers statistics for [date_from, date_to]."""
     data = await get_range_report_data(db, date_from, date_to)
     nak_rows: List[Tuple[NakladnoyPayment, str]] = data["nakladnoys"]
     cash_rows: List[Tuple[CashTransaction, str]] = data["cash_txs"]
+    ret_rows: List[Tuple[SupplierReturn, str]] = data.get("supplier_returns", [])
     alias_map = await _supplier_alias_lookup(db)
 
     total_spent = sum(float(n.amount) for n, _ in nak_rows)
@@ -3162,7 +3265,9 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
     by_day: Dict[str, float] = {}
     by_day_count: Dict[str, int] = {}
     by_day_cash_in: Dict[str, float] = {}
+    by_day_returns: Dict[str, float] = {}
     by_sup: Dict[str, list] = {}
+    by_ret_sup: Dict[str, list] = {}
 
     for pay, r_date in nak_rows:
         pm = normalize_payment_method(getattr(pay, "payment_method", "cash"))
@@ -3175,6 +3280,32 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
         entry = by_sup.setdefault(canon.lower(), [canon, 0, 0.0])
         entry[1] += 1
         entry[2] += float(pay.amount)
+
+    ret_cash = ret_card = ret_transfer = ret_offset = 0.0
+    ret_nak_count = 0
+    for sr, r_date in ret_rows:
+        amt = float(sr.amount or 0.0)
+        rm = normalize_refund_method(sr.refund_method)
+        if rm == "cash":
+            ret_cash += amt
+            by_day_cash_in[r_date] = by_day_cash_in.get(r_date, 0.0) + amt
+        elif rm == "card":
+            ret_card += amt
+        elif rm == "transfer":
+            ret_transfer += amt
+        else:
+            ret_offset += amt
+        if normalize_return_mode(sr.return_mode) == "nakladnoy":
+            ret_nak_count += 1
+        by_day_returns[r_date] = by_day_returns.get(r_date, 0.0) + amt
+        raw_name = " ".join((sr.supplier_name or "").strip().split()) or "Noma'lum"
+        canon = alias_map.get(raw_name.lower(), raw_name)
+        r_entry = by_ret_sup.setdefault(canon.lower(), [canon, 0, 0.0])
+        r_entry[1] += 1
+        r_entry[2] += amt
+
+    ret_total = ret_cash + ret_card + ret_transfer + ret_offset
+    ret_count = len(ret_rows)
 
     expense_spent = 0.0
     for tx, r_date in cash_rows:
@@ -3191,6 +3322,7 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
         by_hour_spent: Dict[int, float] = {}
         by_hour_count: Dict[int, int] = {}
         by_hour_cash_in: Dict[int, float] = {}
+        by_hour_returns: Dict[int, float] = {}
         for pay, _ in nak_rows:
             hr_str = format_local_dt(pay.created_at, "%H")
             hr = int(hr_str) if hr_str.isdigit() else 12
@@ -3205,8 +3337,14 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
                 by_hour_cash_in[hr] = by_hour_cash_in.get(hr, 0.0) - float(tx.amount)
             elif tx.source_type == "expense":
                 by_hour_spent[hr] = by_hour_spent.get(hr, 0.0) + float(tx.amount)
+        for sr, _ in ret_rows:
+            hr_str = format_local_dt(sr.created_at, "%H")
+            hr = int(hr_str) if hr_str.isdigit() else 12
+            by_hour_returns[hr] = by_hour_returns.get(hr, 0.0) + float(sr.amount or 0.0)
+            if normalize_refund_method(sr.refund_method) == "cash":
+                by_hour_cash_in[hr] = by_hour_cash_in.get(hr, 0.0) + float(sr.amount or 0.0)
 
-        active_hours = set(by_hour_spent.keys()) | set(by_hour_cash_in.keys())
+        active_hours = set(by_hour_spent.keys()) | set(by_hour_cash_in.keys()) | set(by_hour_returns.keys())
         is_today = date_from == today_iso()
         if active_hours:
             start_hr = max(0, min(8, min(active_hours)))
@@ -3230,13 +3368,14 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
                 "full_date": date_from,
                 "spent": float(by_hour_spent.get(h, 0.0)),
                 "cash_in": round(max(0.0, float(by_hour_cash_in.get(h, 0.0))), 2),
+                "returns": float(by_hour_returns.get(h, 0.0)),
                 "count": int(by_hour_count.get(h, 0)),
             }
             for h in range(start_hr, end_hr + 1)
         ]
         granularity = "hourly"
     else:
-        cal_keys: set[str] = set(by_day.keys()) | set(by_day_cash_in.keys())
+        cal_keys: set[str] = set(by_day.keys()) | set(by_day_cash_in.keys()) | set(by_day_returns.keys())
         try:
             d_start = datetime.strptime(date_from, "%Y-%m-%d").date()
             d_end = datetime.strptime(date_to, "%Y-%m-%d").date()
@@ -3252,6 +3391,7 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
                 "date": d,
                 "spent": float(by_day.get(d, 0.0)),
                 "cash_in": round(max(0.0, float(by_day_cash_in.get(d, 0.0))), 2),
+                "returns": float(by_day_returns.get(d, 0.0)),
                 "count": int(by_day_count.get(d, 0)),
             }
             for d in all_day_keys
@@ -3268,11 +3408,17 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
         pct = (tot / total_spent * 100.0) if total_spent > 0 else 0.0
         top_suppliers.append((name, cnt, tot, pct))
 
+    top_return_suppliers = []
+    for name, cnt, tot in sorted(by_ret_sup.values(), key=lambda x: -x[2])[:10]:
+        pct = (tot / ret_total * 100.0) if ret_total > 0 else 0.0
+        top_return_suppliers.append((name, cnt, tot, pct))
+
     return {
         "date_from": date_from,
         "date_to": date_to,
         "granularity": granularity,
         "total_spent": total_spent,
+        "net_spent": max(0.0, total_spent - ret_total),
         "expense_spent": expense_spent,
         "cash_spent": pm_totals["cash"],
         "card_spent": pm_totals["card"],
@@ -3283,6 +3429,14 @@ async def get_period_statistics(db: AsyncSession, date_from: str, date_to: str) 
         "transfer_count": pm_counts["transfer"],
         "kassa_count": pm_counts["kassa"],
         "payment_count": count,
+        "supplier_return_total": ret_total,
+        "supplier_return_count": ret_count,
+        "supplier_return_cash": ret_cash,
+        "supplier_return_card": ret_card,
+        "supplier_return_transfer": ret_transfer,
+        "supplier_return_offset": ret_offset,
+        "supplier_return_nakladnoy_count": ret_nak_count,
+        "top_return_suppliers": top_return_suppliers,
         "active_days": active_days,
         "avg_daily_spend": avg_daily,
         "avg_payment": avg_payment,
@@ -3678,4 +3832,304 @@ def session_staff_activity(summary: "SessionSummary") -> List[dict]:
             r["cash_in"] += float(t.amount or 0)
         else:
             r["cash_out"] += float(t.amount or 0)
+    for sr in getattr(summary, "supplier_returns", []) or []:
+        if normalize_refund_method(sr.refund_method) == "cash":
+            r = row(sr.created_by_name)
+            r["cash_count"] += 1
+            r["cash_in"] += float(sr.amount or 0)
     return sorted(acc.values(), key=lambda r: (r["name"] == "Noma'lum", -(r["nakladnoy_total"] + r["cash_in"])))
+
+
+# ---------------------------------------------------------------------------
+# Supplier Returns (Postavshikka vozvrat)
+# ---------------------------------------------------------------------------
+
+
+async def add_supplier_return(
+    db: AsyncSession,
+    *,
+    supplier_name: str,
+    amount: float,
+    return_mode: str = "cash_refund",
+    refund_method: str = "cash",
+    linked_nakladnoy_id: Optional[int] = None,
+    note: str = "",
+    photo_file_id: Optional[str] = None,
+    session_id: Optional[int] = None,
+    created_by: Optional[int] = None,
+    created_by_name: Optional[str] = None,
+) -> SupplierReturn:
+    """Record a supplier return (vozvrat) via cash/card/transfer refund or nakladnoy offset."""
+    if session_id is None:
+        sess = await get_or_create_open_session(db)
+        session_id = sess.id
+    else:
+        sess = await db.get(DailyCashSession, session_id)
+        if sess is None:
+            raise ValueError(f"Session {session_id} not found")
+
+    clean_sup, _ = await resolve_supplier_name(db, supplier_name)
+    clean_sup = (clean_sup or supplier_name).strip()
+    norm_mode = normalize_return_mode(return_mode)
+    norm_method = normalize_refund_method(refund_method)
+    amt = float(amount)
+    staff_name = (
+        await resolve_staff_name(db, created_by, created_by_name) if created_by else created_by_name
+    )
+
+    deducted = 0.0
+    touched_sessions: set[int] = {int(session_id)}
+    linked_id: Optional[int] = int(linked_nakladnoy_id) if linked_nakladnoy_id else None
+
+    if linked_id is not None:
+        linked = await db.get(NakladnoyPayment, linked_id)
+        if linked is None:
+            linked_id = None
+        elif norm_method == "offset" and linked.status == "confirmed" and linked.is_debt:
+            cur_debt = float(linked.amount or 0.0)
+            if cur_debt > 0.5:
+                deducted = min(amt, cur_debt)
+                rem = cur_debt - deducted
+                tag = f"Vozvrat (-{int(round(deducted)):,})".replace(",", " ")
+                linked.note = f"{linked.note} | {tag}".strip(" |") if linked.note else tag
+                if rem <= 0.5:
+                    # Full debt cancelled by return (no cash/card outflow)
+                    linked.is_debt = False
+                    linked.status = "cancelled"
+                else:
+                    linked.amount = rem
+                touched_sessions.add(int(linked.session_id))
+
+    ret = SupplierReturn(
+        session_id=int(session_id),
+        supplier_name=clean_sup,
+        amount=amt,
+        return_mode=norm_mode,
+        refund_method=norm_method,
+        linked_nakladnoy_id=linked_id,
+        debt_deducted_amount=deducted,
+        photo_file_id=photo_file_id,
+        note=(note or "").strip()[:500],
+        is_deleted=False,
+        created_by=created_by,
+        created_by_name=staff_name,
+    )
+    db.add(ret)
+    await db.commit()
+    await db.refresh(ret)
+
+    for sid in touched_sessions:
+        await _sync_session_expected_cash(db, sid)
+
+    await log_action(
+        db,
+        action="supplier_return_add",
+        entity="supplier_return",
+        entity_id=ret.id,
+        user_id=created_by,
+        details=f"{ret.supplier_name} | {amt:.0f} | {norm_mode}/{norm_method}",
+    )
+    return ret
+
+
+async def get_supplier_return(db: AsyncSession, return_id: int) -> Optional[SupplierReturn]:
+    return await db.get(SupplierReturn, int(return_id))
+
+
+async def set_supplier_return_group_message(
+    db: AsyncSession,
+    return_id: int,
+    chat_id: int,
+    message_id: int,
+    photo_file_id: Optional[str] = None,
+) -> Optional[SupplierReturn]:
+    ret = await db.get(SupplierReturn, int(return_id))
+    if ret is None:
+        return None
+    ret.group_chat_id = int(chat_id)
+    ret.group_message_id = int(message_id)
+    if photo_file_id:
+        ret.photo_file_id = photo_file_id
+    await db.commit()
+    await db.refresh(ret)
+    return ret
+
+
+async def update_supplier_return(
+    db: AsyncSession,
+    return_id: int,
+    *,
+    supplier_name: Optional[str] = None,
+    amount: Optional[float] = None,
+    return_mode: Optional[str] = None,
+    refund_method: Optional[str] = None,
+    note: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> Optional[SupplierReturn]:
+    ret = await db.get(SupplierReturn, int(return_id))
+    if ret is None or ret.is_deleted:
+        return None
+    if supplier_name is not None and supplier_name.strip():
+        resolved_sup, _ = await resolve_supplier_name(db, supplier_name)
+        ret.supplier_name = (resolved_sup or supplier_name).strip()
+    if amount is not None and float(amount) > 0:
+        ret.amount = float(amount)
+    if return_mode is not None:
+        ret.return_mode = normalize_return_mode(return_mode)
+    if refund_method is not None:
+        ret.refund_method = normalize_refund_method(refund_method)
+    if note is not None:
+        ret.note = note.strip()[:500]
+    await db.commit()
+    await db.refresh(ret)
+    await _sync_session_expected_cash(db, int(ret.session_id))
+    await log_action(
+        db,
+        action="supplier_return_update",
+        entity="supplier_return",
+        entity_id=ret.id,
+        user_id=user_id,
+        details=f"{ret.supplier_name} | {ret.amount:.0f} | {ret.return_mode}/{ret.refund_method}",
+    )
+    return ret
+
+
+async def delete_supplier_return(
+    db: AsyncSession, return_id: int, *, user_id: Optional[int] = None
+) -> Optional[SupplierReturn]:
+    ret = await db.get(SupplierReturn, int(return_id))
+    if ret is None or ret.is_deleted:
+        return None
+    ret.is_deleted = True
+    touched: set[int] = {int(ret.session_id)}
+    if ret.linked_nakladnoy_id and float(ret.debt_deducted_amount or 0.0) > 0.5:
+        linked = await db.get(NakladnoyPayment, int(ret.linked_nakladnoy_id))
+        if linked is not None:
+            if linked.status == "cancelled":
+                linked.status = "confirmed"
+                linked.is_debt = True
+            else:
+                linked.amount = float(linked.amount or 0.0) + float(ret.debt_deducted_amount)
+            touched.add(int(linked.session_id))
+    await db.commit()
+    await db.refresh(ret)
+    for sid in touched:
+        await _sync_session_expected_cash(db, sid)
+    await log_action(
+        db,
+        action="supplier_return_delete",
+        entity="supplier_return",
+        entity_id=ret.id,
+        user_id=user_id,
+        details=f"{ret.supplier_name} | {ret.amount:.0f}",
+    )
+    return ret
+
+
+async def restore_supplier_return(
+    db: AsyncSession, return_id: int, *, user_id: Optional[int] = None
+) -> Optional[SupplierReturn]:
+    ret = await db.get(SupplierReturn, int(return_id))
+    if ret is None or not ret.is_deleted:
+        return None
+    ret.is_deleted = False
+    touched: set[int] = {int(ret.session_id)}
+    if ret.linked_nakladnoy_id and float(ret.debt_deducted_amount or 0.0) > 0.5:
+        linked = await db.get(NakladnoyPayment, int(ret.linked_nakladnoy_id))
+        if linked is not None and linked.status == "confirmed" and linked.is_debt:
+            rem = float(linked.amount or 0.0) - float(ret.debt_deducted_amount)
+            if rem <= 0.5:
+                linked.is_debt = False
+                linked.status = "cancelled"
+            else:
+                linked.amount = rem
+            touched.add(int(linked.session_id))
+    await db.commit()
+    await db.refresh(ret)
+    for sid in touched:
+        await _sync_session_expected_cash(db, sid)
+    await log_action(
+        db,
+        action="supplier_return_restore",
+        entity="supplier_return",
+        entity_id=ret.id,
+        user_id=user_id,
+        details=f"{ret.supplier_name} | {ret.amount:.0f}",
+    )
+    return ret
+
+
+async def list_supplier_returns(
+    db: AsyncSession,
+    *,
+    session_id: Optional[int] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    supplier: Optional[str] = None,
+    limit: int = 100,
+) -> List[Tuple[SupplierReturn, str]]:
+    stmt = (
+        select(SupplierReturn, DailyCashSession.report_date)
+        .join(DailyCashSession, DailyCashSession.id == SupplierReturn.session_id)
+        .where(SupplierReturn.is_deleted.is_(False))
+        .order_by(desc(SupplierReturn.id))
+        .limit(max(1, min(500, int(limit))))
+    )
+    if session_id is not None:
+        stmt = stmt.where(SupplierReturn.session_id == int(session_id))
+    if date_from:
+        stmt = stmt.where(DailyCashSession.report_date >= date_from)
+    if date_to:
+        stmt = stmt.where(DailyCashSession.report_date <= date_to)
+    rows = (await db.execute(stmt)).all()
+    if supplier:
+        alias_map = await _supplier_alias_lookup(db)
+        target = _norm_key(supplier)
+        target_canon = _norm_key(alias_map.get(target, supplier))
+        filtered: List[Tuple[SupplierReturn, str]] = []
+        for sr, rd in rows:
+            raw_k = _norm_key(sr.supplier_name)
+            canon_k = _norm_key(alias_map.get(raw_k, sr.supplier_name))
+            if raw_k == target or canon_k == target_canon:
+                filtered.append((sr, str(rd)))
+        return filtered
+    return [(sr, str(rd)) for sr, rd in rows]
+
+
+async def get_supplier_returns_for_month(
+    db: AsyncSession, month: str, supplier: Optional[str] = None
+) -> List[dict]:
+    """Non-deleted supplier returns for ``month`` (YYYY-MM), optionally filtered by supplier."""
+    stmt = (
+        select(SupplierReturn, DailyCashSession.report_date)
+        .join(DailyCashSession, DailyCashSession.id == SupplierReturn.session_id)
+        .where(
+            SupplierReturn.is_deleted.is_(False),
+            DailyCashSession.report_date.like(f"{month}-%"),
+        )
+        .order_by(DailyCashSession.report_date, SupplierReturn.id)
+    )
+    rows = (await db.execute(stmt)).all()
+    alias_map = await _supplier_alias_lookup(db)
+    target = _norm_key(supplier) if supplier else None
+    target_canon = alias_map.get(target, target) if target else None
+
+    result: List[dict] = []
+    for sr, report_date in rows:
+        raw_name = " ".join((sr.supplier_name or "").strip().split())
+        canon_name = alias_map.get(raw_name.lower(), raw_name)
+        if target and _norm_key(canon_name) != _norm_key(target_canon or target) and _norm_key(raw_name) != target:
+            continue
+        result.append(
+            {
+                "id": int(sr.id),
+                "supplier": canon_name,
+                "amount": float(sr.amount or 0.0),
+                "return_mode": normalize_return_mode(sr.return_mode),
+                "refund_method": normalize_refund_method(sr.refund_method),
+                "date": str(report_date),
+                "time": format_local_dt(sr.created_at, "%H:%M") if sr.created_at else "",
+                "note": sr.note or "",
+            }
+        )
+    return result

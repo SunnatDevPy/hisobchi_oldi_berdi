@@ -295,6 +295,7 @@ def build_session_excel(summary: SessionSummary) -> bytes:
             ("Kechadan qoldiq", round(summary.opening_balance)),
             ("Pul oldim (kirim)", round(summary.main_cash_in)),
             ("Pul oldimdan qaytarilgan", round(getattr(summary, "main_return_today", 0.0) or 0.0)),
+            ("Postavshikdan vozvrat (naqd)", round(getattr(summary, "supplier_return_cash_today", 0.0) or 0.0)),
             ("Kassadan olingan (bugun)", round(summary.kassa_debt_today)),
             ("Kassaga qaytarilgan (bugun)", round(summary.kassa_repay_today)),
             ("Jami kirim (qo'ldagi)", round(summary.total_available_inflow)),
@@ -348,6 +349,14 @@ def build_session_excel(summary: SessionSummary) -> bytes:
             (
                 "Qarzga nakladnoylar (to'lanmagan)",
                 round(getattr(summary, "total_debt_nakladnoy", sum(n.amount for n in debt_items))),
+            )
+        )
+    sup_rets = list(getattr(summary, "supplier_returns", []) or [])
+    if sup_rets:
+        stat_rows.append(
+            (
+                f"Postavshikka vozvratlar ({len(sup_rets)} ta)",
+                round(getattr(summary, "supplier_return_total_today", sum(r.amount for r in sup_rets))),
             )
         )
     recs = list(getattr(summary, "reconciliations", []) or [])

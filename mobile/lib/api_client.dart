@@ -355,6 +355,12 @@ class StatusSummary {
   final GroupInfo groupInfo;
   final List<CashTxItem> cashTransactions;
   final List<NakladnoyItem> nakladnoys;
+  final double supplierReturnCashToday;
+  final double supplierReturnCardToday;
+  final double supplierReturnTransferToday;
+  final double supplierReturnOffsetToday;
+  final double supplierReturnTotalToday;
+  final List<SupplierReturnItem> supplierReturns;
   final PaymentBreakdown? paymentBreakdown;
 
   String get timeSpanLabel => formatSessionTimeSpan(
@@ -389,6 +395,12 @@ class StatusSummary {
     required this.groupInfo,
     required this.cashTransactions,
     required this.nakladnoys,
+    this.supplierReturnCashToday = 0.0,
+    this.supplierReturnCardToday = 0.0,
+    this.supplierReturnTransferToday = 0.0,
+    this.supplierReturnOffsetToday = 0.0,
+    this.supplierReturnTotalToday = 0.0,
+    this.supplierReturns = const [],
     this.paymentBreakdown,
   });
 
@@ -423,7 +435,97 @@ class StatusSummary {
         nakladnoys: ((j['nakladnoys'] as List?) ?? const [])
             .map((e) => NakladnoyItem.fromJson(e as Map<String, dynamic>))
             .toList(),
+        supplierReturnCashToday:
+            ((j['supplier_return_cash_today'] as num?) ?? 0).toDouble(),
+        supplierReturnCardToday:
+            ((j['supplier_return_card_today'] as num?) ?? 0).toDouble(),
+        supplierReturnTransferToday:
+            ((j['supplier_return_transfer_today'] as num?) ?? 0).toDouble(),
+        supplierReturnOffsetToday:
+            ((j['supplier_return_offset_today'] as num?) ?? 0).toDouble(),
+        supplierReturnTotalToday:
+            ((j['supplier_return_total_today'] as num?) ?? 0).toDouble(),
+        supplierReturns: ((j['supplier_returns'] as List?) ?? const [])
+            .map((e) => SupplierReturnItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
         paymentBreakdown: PaymentBreakdown.tryParse(j['payment_breakdown']),
+      );
+}
+
+class SupplierReturnItem {
+  final int id;
+  final int sessionId;
+  final String supplierName;
+  final double amount;
+  final String returnMode; // cash_refund | nakladnoy
+  final String refundMethod; // cash | card | transfer | offset
+  final int? linkedNakladnoyId;
+  final double debtDeductedAmount;
+  final String note;
+  final bool hasPhoto;
+  final bool inGroup;
+  final String createdAt;
+  final String timeHm;
+  final String? reportDate;
+  final String? createdByName;
+
+  const SupplierReturnItem({
+    required this.id,
+    required this.sessionId,
+    required this.supplierName,
+    required this.amount,
+    this.returnMode = 'cash_refund',
+    this.refundMethod = 'cash',
+    this.linkedNakladnoyId,
+    this.debtDeductedAmount = 0.0,
+    this.note = '',
+    this.hasPhoto = false,
+    this.inGroup = false,
+    required this.createdAt,
+    required this.timeHm,
+    this.reportDate,
+    this.createdByName,
+  });
+
+  bool get increasesCash => refundMethod == 'cash';
+  bool get isNakladnoyMode => returnMode == 'nakladnoy';
+
+  String get methodLabel {
+    switch (refundMethod) {
+      case 'cash':
+        return 'Naqd qaytdi';
+      case 'card':
+        return 'Karta';
+      case 'transfer':
+        return "O'tkazma";
+      case 'offset':
+        return 'Qarz/Nakladnoydan';
+      default:
+        return refundMethod;
+    }
+  }
+
+  String get modeLabel =>
+      isNakladnoyMode ? 'Nakladnoy bilan' : 'Pul qaytarildi';
+
+  factory SupplierReturnItem.fromJson(Map<String, dynamic> j) =>
+      SupplierReturnItem(
+        id: (j['id'] as num).toInt(),
+        sessionId: (j['session_id'] as num).toInt(),
+        supplierName: (j['supplier_name'] ?? '').toString(),
+        amount: ((j['amount'] as num?) ?? 0).toDouble(),
+        returnMode: (j['return_mode'] ?? 'cash_refund').toString(),
+        refundMethod: (j['refund_method'] ?? 'cash').toString(),
+        linkedNakladnoyId: (j['linked_nakladnoy_id'] as num?)?.toInt(),
+        debtDeductedAmount:
+            ((j['debt_deducted_amount'] as num?) ?? 0).toDouble(),
+        note: (j['note'] ?? '').toString(),
+        hasPhoto: j['has_photo'] == true,
+        inGroup: j['in_group'] == true,
+        createdAt: (j['created_at'] ?? '').toString(),
+        timeHm: (j['time_hm'] ?? '').toString(),
+        reportDate: j['report_date']?.toString(),
+        createdByName: _optName(j['created_by_name']),
       );
 }
 
@@ -2149,6 +2251,95 @@ class HisobchiApiClient {
         .timeout(const Duration(seconds: 30));
     final data = _decodeJson(res);
     return (data['message'] ?? '💾 Backup yuborildi!').toString();
+  }
+
+  // ── Supplier Returns (Postavshikka vozvrat) ──────────────────────────
+
+  Future<Map<String, dynamic>> createSupplierReturn({
+    required String supplierName,
+    required double amount,
+    String returnMode = 'cash_refund',
+    String refundMethod = 'cash',
+    int? linkedNakladnoyId,
+    String note = '',
+    bool sendToGroup = true,
+    Uint8List? photoBytes,
+    String photoFilename = 'vozvrat.jpg',
+  }) async {
+    final req = http.MultipartRequest('POST', _uri('/supplier-returns'));
+    if (accessToken != null) {
+      req.headers['Authorization'] = 'Bearer $accessToken';
+    }
+    req.fields['supplier_name'] = supplierName.trim();
+    req.fields['amount'] = amount.toStringAsFixed(0);
+    req.fields['return_mode'] = returnMode;
+    req.fields['refund_method'] = refundMethod;
+    if (linkedNakladnoyId != null) {
+      req.fields['linked_nakladnoy_id'] = '$linkedNakladnoyId';
+    }
+    req.fields['note'] = note.trim();
+    req.fields['send_to_group'] = sendToGroup ? 'true' : 'false';
+    if (photoBytes != null && photoBytes.isNotEmpty) {
+      req.files.add(
+        http.MultipartFile.fromBytes(
+          'photo',
+          photoBytes,
+          filename: photoFilename.isNotEmpty ? photoFilename : 'vozvrat.jpg',
+        ),
+      );
+    }
+    final streamed = await _http.send(req).timeout(const Duration(seconds: 30));
+    final res = await http.Response.fromStream(streamed);
+    return _decodeJson(res);
+  }
+
+  Future<SupplierReturnItem> updateSupplierReturn(
+    int returnId, {
+    String? supplierName,
+    double? amount,
+    String? returnMode,
+    String? refundMethod,
+    String? note,
+  }) async {
+    final res = await _http
+        .patch(
+          _uri('/supplier-returns/$returnId'),
+          headers: _headers(),
+          body: jsonEncode({
+            if (supplierName != null) 'supplier_name': supplierName.trim(),
+            if (amount != null) 'amount': amount,
+            if (returnMode != null) 'return_mode': returnMode,
+            if (refundMethod != null) 'refund_method': refundMethod,
+            if (note != null) 'note': note.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    return SupplierReturnItem.fromJson(_decodeJson(res));
+  }
+
+  Future<void> deleteSupplierReturn(int returnId) async {
+    final res = await _http
+        .delete(_uri('/supplier-returns/$returnId'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    _decodeJson(res);
+  }
+
+  Future<SupplierReturnItem> restoreSupplierReturn(int returnId) async {
+    final res = await _http
+        .post(_uri('/supplier-returns/$returnId/restore'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    return SupplierReturnItem.fromJson(_decodeJson(res));
+  }
+
+  Future<Uint8List> getSupplierReturnPhotoBytes(int returnId) async {
+    final res = await _http
+        .get(_uri('/supplier-returns/$returnId/photo'), headers: _headers())
+        .timeout(const Duration(seconds: 25));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw ApiException('Vozvrat rasmi topilmadi (${res.statusCode})',
+          statusCode: res.statusCode);
+    }
+    return res.bodyBytes;
   }
 }
 

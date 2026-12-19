@@ -83,6 +83,9 @@ class DailyCashSession(Base):
     reconciliations: Mapped[List["CashReconciliation"]] = relationship(
         back_populates="session", cascade="all, delete-orphan"
     )
+    supplier_returns: Mapped[List["SupplierReturn"]] = relationship(
+        back_populates="session", cascade="all, delete-orphan"
+    )
 
 
 class CashReconciliation(Base):
@@ -173,6 +176,42 @@ class NakladnoyPayment(Base):
     session: Mapped["DailyCashSession"] = relationship(
         back_populates="nakladnoy_payments", foreign_keys=[session_id]
     )
+
+
+class SupplierReturn(Base):
+    """Goods returned to a supplier (vozvrat) via cash/card/transfer refund or nakladnoy offset."""
+
+    __tablename__ = "supplier_returns"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("daily_cash_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    supplier_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    amount: Mapped[float] = mapped_column(MONEY, nullable=False, default=0.0)
+    # "cash_refund" (pul qaytarildi) | "nakladnoy" (nakladnoy bilan qaytarish)
+    return_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="cash_refund", index=True)
+    # "cash" (increases expected_cash) | "card" | "transfer" | "offset" (deducted from debt/nakladnoy)
+    refund_method: Mapped[str] = mapped_column(String(16), nullable=False, default="cash", index=True)
+    linked_nakladnoy_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("nakladnoy_payments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    debt_deducted_amount: Mapped[float] = mapped_column(MONEY, nullable=False, default=0.0)
+    photo_file_id: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    group_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    group_message_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_by: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    created_by_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    session: Mapped["DailyCashSession"] = relationship(back_populates="supplier_returns")
 
 
 class PrixodReport(Base):

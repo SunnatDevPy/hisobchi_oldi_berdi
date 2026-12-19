@@ -64,6 +64,32 @@ class CashUpdateRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=500)
 
 
+class SupplierReturnOut(BaseModel):
+    id: int
+    session_id: int
+    supplier_name: str
+    amount: float
+    return_mode: str = "cash_refund"  # cash_refund | nakladnoy
+    refund_method: str = "cash"  # cash | card | transfer | offset
+    linked_nakladnoy_id: Optional[int] = None
+    debt_deducted_amount: float = 0.0
+    note: str = ""
+    has_photo: bool = False
+    in_group: bool = False
+    created_at: str
+    time_hm: str
+    report_date: Optional[str] = None
+    created_by_name: Optional[str] = None
+
+
+class SupplierReturnUpdateRequest(BaseModel):
+    supplier_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    amount: Optional[float] = Field(default=None, gt=0)
+    return_mode: Optional[str] = Field(default=None, pattern="^(cash_refund|nakladnoy)$")
+    refund_method: Optional[str] = Field(default=None, pattern="^(cash|card|transfer|offset)$")
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
 class NakladnoyOut(BaseModel):
     id: int
     session_id: int
@@ -131,6 +157,12 @@ class StatusSummaryResponse(BaseModel):
     group_info: GroupConfigInfo
     cash_transactions: List[CashTxOut]
     nakladnoys: List[NakladnoyOut]
+    supplier_return_cash_today: float = 0.0
+    supplier_return_card_today: float = 0.0
+    supplier_return_transfer_today: float = 0.0
+    supplier_return_offset_today: float = 0.0
+    supplier_return_total_today: float = 0.0
+    supplier_returns: List[SupplierReturnOut] = Field(default_factory=list)
     payment_breakdown: Dict[str, Any] = Field(default_factory=dict)
 
 

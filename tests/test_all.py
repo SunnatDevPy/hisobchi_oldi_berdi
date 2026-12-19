@@ -6433,3 +6433,179 @@ def test_gemini_fallback_chain_recovers_from_503_and_uses_header_auth(monkeypatc
         assert "key=" not in url
         assert params is None
         assert hdrs.get("x-goog-api-key") == "secret-test-key"
+
+
+def test_supplier_returns_cash_increase_nakladnoy_offset_and_stats(tmp_path, monkeypatch):
+    import httpx
+    import api.app as api_app_mod
+    import api.auth as api_auth_mod
+    import api.deps as api_deps_mod
+    import database.session as db_sess
+    from bot.auth import clear_role_cache
+    from config import get_settings
+    from database.session import create_engine_and_session, init_db
+
+    monkeypatch.setenv("ADMIN_IDS", "111")
+    monkeypatch.setattr(api_deps_mod, "APK_PHOTOS_DIR", tmp_path / "apk_photos")
+    get_settings.cache_clear()
+    clear_role_cache()
+
+    async def scenario():
+        db_file = tmp_path / "supplier_returns.db"
+        eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+        await init_db(engine_override=eng, session_maker_override=maker)
+        monkeypatch.setattr(api_app_mod, "async_session_maker", maker)
+        monkeypatch.setattr(api_auth_mod, "async_session_maker", maker)
+        monkeypatch.setattr(db_sess, "async_session_maker", maker)
+
+        try:
+            async with maker() as db:
+                raw_token, _ = await api_auth_mod.issue_api_token(
+                    db, user_id=111, device_name="Pytest Phone"
+                )
+            hdrs = {"Authorization": f"Bearer {raw_token}"}
+            app = api_app_mod.create_api_app()
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                # 1. Seed 5,000,000 cash-in + 1,200,000 cash nakladnoy + 600,000 debt nakladnoy
+                r_c = await client.post(
+                    "/cash", headers=hdrs, json={"amount": 5_000_000, "source_type": "main", "note": "Kirim"}
+                )
+                assert r_c.status_code == 200
+                r_n1 = await client.post(
+                    "/nakladnoy",
+                    headers=hdrs,
+                    data={"supplier_name": "Coca Cola", "amount": "1200000", "payment_mode": "cash", "send_to_group": "false"},
+                )
+                assert r_n1.status_code == 200
+                r_n2 = await client.post(
+                    "/nakladnoy",
+                    headers=hdrs,
+                    data={"supplier_name": "Milk House", "amount": "600000", "payment_mode": "debt", "send_to_group": "false"},
+                )
+                assert r_n2.status_code == 200
+                debt_id = r_n2.json()["nakladnoy"]["id"]
+
+                st0 = (await client.get("/status", headers=hdrs)).json()
+                assert st0["expected_cash"] == 3_800_000.0
+
+                # 2. Cash refund return (Pul qaytarildi - Naqd) -> expected_cash INCREASES by +300,000
+                r_ret1 = await client.post(
+                    "/supplier-returns",
+                    headers=hdrs,
+                    data={
+                        "supplier_name": "Coca Cola",
+                        "amount": "300000",
+                        "return_mode": "cash_refund",
+                        "refund_method": "cash",
+                        "note": "Sifatsiz",
+                        "send_to_group": "false",
+                    },
+                )
+                assert r_ret1.status_code == 200
+                ret1_id = r_ret1.json()["supplier_return"]["id"]
+
+                st1 = (await client.get("/status", headers=hdrs)).json()
+                assert st1["expected_cash"] == 4_100_000.0
+                assert st1["total_available_inflow"] == 5_300_000.0
+                assert st1["supplier_return_cash_today"] == 300_000.0
+                assert st1["supplier_return_total_today"] == 300_000.0
+                assert len(st1["supplier_returns"]) == 1
+
+                # 3. Nakladnoy return with photo + cash refund -> expected_cash INCREASES by +200,000
+                from PIL import Image as _Img
+                import io as _io
+
+                buf = _io.BytesIO()
+                _Img.new("RGB", (40, 40), (255, 255, 255)).save(buf, format="JPEG")
+                r_ret2 = await client.post(
+                    "/supplier-returns",
+                    headers=hdrs,
+                    data={
+                        "supplier_name": "Coca Cola",
+                        "amount": "200000",
+                        "return_mode": "nakladnoy",
+                        "refund_method": "cash",
+                        "note": "Vozvrat nakladnoy",
+                        "send_to_group": "false",
+                    },
+                    files={"photo": ("vozvrat.jpg", buf.getvalue(), "image/jpeg")},
+                )
+                assert r_ret2.status_code == 200
+                ret2 = r_ret2.json()["supplier_return"]
+                assert ret2["has_photo"] is True
+                r_ph = await client.get(f"/supplier-returns/{ret2['id']}/photo", headers=hdrs)
+                assert r_ph.status_code == 200 and len(r_ph.content) > 100
+
+                st2 = (await client.get("/status", headers=hdrs)).json()
+                assert st2["expected_cash"] == 4_300_000.0
+
+                # 4. Nakladnoy return with debt offset -> deducts 250k from Milk House 600k debt, cash stays 4.3M
+                r_ret3 = await client.post(
+                    "/supplier-returns",
+                    headers=hdrs,
+                    data={
+                        "supplier_name": "Milk House",
+                        "amount": "250000",
+                        "return_mode": "nakladnoy",
+                        "refund_method": "offset",
+                        "linked_nakladnoy_id": str(debt_id),
+                        "note": "Muddati o'tgan",
+                        "send_to_group": "false",
+                    },
+                )
+                assert r_ret3.status_code == 200
+                ret3_id = r_ret3.json()["supplier_return"]["id"]
+                assert r_ret3.json()["supplier_return"]["debt_deducted_amount"] == 250_000.0
+
+                st3 = (await client.get("/status", headers=hdrs)).json()
+                assert st3["expected_cash"] == 4_300_000.0
+                assert st3["total_debt_nakladnoy"] == 350_000.0
+                assert st3["supplier_return_offset_today"] == 250_000.0
+                assert st3["supplier_return_total_today"] == 750_000.0
+
+                # 5. Period statistics, Monthly Sverka & Session Excel export
+                pstats = (await client.get("/stats/period?days=7", headers=hdrs)).json()
+                assert pstats["supplier_return_total"] == 750_000.0
+                assert pstats["supplier_return_count"] == 3
+                assert pstats["supplier_return_cash"] == 500_000.0
+                assert pstats["supplier_return_offset"] == 250_000.0
+                assert pstats["supplier_return_nakladnoy_count"] == 2
+                assert pstats["net_spent"] == 450_000.0
+                assert len(pstats["top_return_suppliers"]) == 2
+
+                sverka = (await client.get("/sverka", headers=hdrs)).json()
+                assert sverka["grand_returns"] == 750_000.0
+                assert sverka["grand_net_total"] == 450_000.0
+
+                r_xlsx = await client.get("/export/session", headers=hdrs)
+                assert r_xlsx.status_code == 200 and len(r_xlsx.content) > 1000
+
+                # 6. Edit cash return (300k -> 400k), delete & restore both cash and debt-offset returns
+                r_upd = await client.patch(
+                    f"/supplier-returns/{ret1_id}", headers=hdrs, json={"amount": 400_000}
+                )
+                assert r_upd.status_code == 200
+                assert (await client.get("/status", headers=hdrs)).json()["expected_cash"] == 4_400_000.0
+
+                r_del_off = await client.delete(f"/supplier-returns/{ret3_id}", headers=hdrs)
+                assert r_del_off.status_code == 200
+                assert (await client.get("/status", headers=hdrs)).json()["total_debt_nakladnoy"] == 600_000.0
+
+                r_res_off = await client.post(f"/supplier-returns/{ret3_id}/restore", headers=hdrs)
+                assert r_res_off.status_code == 200
+                assert (await client.get("/status", headers=hdrs)).json()["total_debt_nakladnoy"] == 350_000.0
+
+                r_del_cash = await client.delete(f"/supplier-returns/{ret1_id}", headers=hdrs)
+                assert r_del_cash.status_code == 200
+                assert (await client.get("/status", headers=hdrs)).json()["expected_cash"] == 4_000_000.0
+
+                r_res_cash = await client.post(f"/supplier-returns/{ret1_id}/restore", headers=hdrs)
+                assert r_res_cash.status_code == 200
+                assert (await client.get("/status", headers=hdrs)).json()["expected_cash"] == 4_400_000.0
+        finally:
+            await eng.dispose()
+
+    asyncio.run(scenario())

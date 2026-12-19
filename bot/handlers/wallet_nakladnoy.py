@@ -165,6 +165,14 @@ def render_status_text(summary: SessionSummary) -> str:
         lines.append(
             f"↩️ Pul oldimdan qaytarilgan: <b>-{format_uzs(summary.main_return_today)}</b>"
         )
+    if getattr(summary, "supplier_return_cash_today", 0.0) > 0:
+        lines.append(
+            f"📦 Postavshikdan vozvrat (naqd): <b>+{format_uzs(summary.supplier_return_cash_today)}</b>"
+        )
+    elif getattr(summary, "supplier_return_total_today", 0.0) > 0:
+        lines.append(
+            f"📦 Postavshikdan vozvrat: <b>{format_uzs(summary.supplier_return_total_today)}</b>"
+        )
     lines.extend([
         f"🏦 Kassadan olingan: <b>{format_uzs(summary.kassa_debt_today)}</b>",
         f"↩️ Kassaga berilgan (qaytarilgan): <b>{format_uzs(summary.kassa_repay_today)}</b>",

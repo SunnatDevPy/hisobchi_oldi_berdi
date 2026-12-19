@@ -45,9 +45,12 @@ from api.deps import (
     get_bot,
     get_dispatcher,
     get_local_photo_path,
+    get_local_return_photo_path,
     has_local_photo,
+    has_local_return_photo,
     post_nakladnoy_to_telegram_group,
     save_local_photo,
+    save_local_return_photo,
     sync_existing_group_message,
     telegram_display_name,
     telegram_webhook_secret,
@@ -79,6 +82,8 @@ from api.schemas import (
     SupplierAliasesUpdateRequest,
     SupplierConfigCreateRequest,
     SupplierMergeRequest,
+    SupplierReturnOut,
+    SupplierReturnUpdateRequest,
     SupplierSplitRequest,
     TelegramWebAppAuthRequest,
     UserProfileResponse,
@@ -100,6 +105,7 @@ from database.crud import (
     add_cash_transaction,
     add_or_update_supplier,
     add_supplier_debt,
+    add_supplier_return,
     close_cash_session,
     compute_session_summary,
     confirm_nakladnoy,
@@ -111,6 +117,7 @@ from database.crud import (
     delete_nakladnoy,
     delete_supplier,
     delete_supplier_debt,
+    delete_supplier_return,
     delete_user_role,
     effective_tx_local_date,
     find_duplicate_supplier_groups,
@@ -135,6 +142,8 @@ from database.crud import (
     get_recent_amounts_for_supplier,
     get_supplier_aliases_map,
     get_supplier_debt_balances,
+    get_supplier_return,
+    get_supplier_returns_for_month,
     get_supplier_sverka,
     count_all_sessions,
     list_all_sessions,
@@ -144,6 +153,7 @@ from database.crud import (
     list_recent_nakladnoys,
     list_supplier_debt_entries,
     list_supplier_merge_logs,
+    list_supplier_returns,
     list_suppliers,
     list_unpaid_debt_nakladnoys,
     list_user_roles,
@@ -152,17 +162,21 @@ from database.crud import (
     mark_prixod_published,
     merge_suppliers,
     normalize_payment_method,
+    normalize_refund_method,
+    normalize_return_mode,
     now_local,
     reopen_cash_session,
     resolve_supplier_name,
     restore_cash_transaction,
     restore_nakladnoy,
+    restore_supplier_return,
     round_nakladnoy_amount,
     save_prixod_report,
     search_nakladnoys,
     set_app_setting,
     set_group_config,
     set_nakladnoy_payment_method,
+    set_supplier_return_group_message,
     set_user_role,
     split_supplier,
     today_iso,
@@ -170,6 +184,7 @@ from database.crud import (
     update_cash_transaction,
     update_nakladnoy,
     update_supplier_aliases,
+    update_supplier_return,
 )
 from database.models import (
     ApiIdempotencyRecord,
@@ -177,6 +192,7 @@ from database.models import (
     CashTransaction,
     DailyCashSession,
     NakladnoyPayment,
+    SupplierReturn,
 )
 from database.session import async_session_maker
 from database.sync_state import get_sync_snapshot
@@ -230,6 +246,29 @@ def _serialize_cash_tx(tx: CashTransaction) -> CashTxOut:
         created_at=format_local_dt(tx.created_at, "%Y-%m-%d %H:%M"),
         time_hm=format_local_dt(tx.created_at, "%H:%M"),
         created_by_name=getattr(tx, "created_by_name", None),
+    )
+
+
+def _serialize_supplier_return(
+    sr: SupplierReturn, report_date: Optional[str] = None
+) -> SupplierReturnOut:
+    has_ph = bool(sr.photo_file_id) or has_local_return_photo(int(sr.id))
+    return SupplierReturnOut(
+        id=int(sr.id),
+        session_id=int(sr.session_id),
+        supplier_name=sr.supplier_name,
+        amount=float(sr.amount),
+        return_mode=normalize_return_mode(sr.return_mode),
+        refund_method=normalize_refund_method(sr.refund_method),
+        linked_nakladnoy_id=int(sr.linked_nakladnoy_id) if sr.linked_nakladnoy_id else None,
+        debt_deducted_amount=float(getattr(sr, "debt_deducted_amount", 0.0) or 0.0),
+        note=sr.note or "",
+        has_photo=has_ph,
+        in_group=bool(sr.group_chat_id and sr.group_message_id),
+        created_at=format_local_dt(sr.created_at, "%Y-%m-%d %H:%M"),
+        time_hm=format_local_dt(sr.created_at, "%H:%M"),
+        report_date=report_date,
+        created_by_name=getattr(sr, "created_by_name", None),
     )
 
 
@@ -754,6 +793,10 @@ def create_api_app() -> FastAPI:
 
         nak_outs = _serialize_session_nakladnoys(summary)
         cash_outs = [_serialize_cash_tx(tx) for tx in summary.cash_transactions]
+        ret_outs = [
+            _serialize_supplier_return(sr, report_date=summary.session.report_date)
+            for sr in (getattr(summary, "supplier_returns", None) or [])
+        ]
 
         return StatusSummaryResponse(
             session_id=int(summary.session.id),
@@ -788,6 +831,12 @@ def create_api_app() -> FastAPI:
             group_info=grp_info,
             cash_transactions=cash_outs,
             nakladnoys=nak_outs,
+            supplier_return_cash_today=float(getattr(summary, "supplier_return_cash_today", 0.0)),
+            supplier_return_card_today=float(getattr(summary, "supplier_return_card_today", 0.0)),
+            supplier_return_transfer_today=float(getattr(summary, "supplier_return_transfer_today", 0.0)),
+            supplier_return_offset_today=float(getattr(summary, "supplier_return_offset_today", 0.0)),
+            supplier_return_total_today=float(getattr(summary, "supplier_return_total_today", 0.0)),
+            supplier_returns=ret_outs,
             payment_breakdown=summary.payment_breakdown,
         )
 
@@ -2081,6 +2130,10 @@ def create_api_app() -> FastAPI:
 
         nak_outs = _serialize_session_nakladnoys(summary)
         cash_outs = [_serialize_cash_tx(tx) for tx in summary.cash_transactions]
+        ret_outs = [
+            _serialize_supplier_return(sr, report_date=summary.session.report_date)
+            for sr in (getattr(summary, "supplier_returns", None) or [])
+        ]
         return StatusSummaryResponse(
             session_id=int(summary.session.id),
             report_date=summary.session.report_date,
@@ -2114,6 +2167,12 @@ def create_api_app() -> FastAPI:
             group_info=grp_info,
             cash_transactions=cash_outs,
             nakladnoys=nak_outs,
+            supplier_return_cash_today=float(getattr(summary, "supplier_return_cash_today", 0.0)),
+            supplier_return_card_today=float(getattr(summary, "supplier_return_card_today", 0.0)),
+            supplier_return_transfer_today=float(getattr(summary, "supplier_return_transfer_today", 0.0)),
+            supplier_return_offset_today=float(getattr(summary, "supplier_return_offset_today", 0.0)),
+            supplier_return_total_today=float(getattr(summary, "supplier_return_total_today", 0.0)),
+            supplier_returns=ret_outs,
             payment_breakdown=summary.payment_breakdown,
         )
 
@@ -2248,12 +2307,17 @@ def create_api_app() -> FastAPI:
             {"supplier": name, "count": int(cnt), "total": float(tot), "percent": float(pct)}
             for name, cnt, tot, pct in st.get("top_suppliers", [])
         ]
+        top_ret_sups = [
+            {"supplier": name, "count": int(cnt), "total": float(tot), "percent": float(pct)}
+            for name, cnt, tot, pct in st.get("top_return_suppliers", [])
+        ]
         busiest = st.get("busiest_day")
         return {
             "date_from": st["date_from"],
             "date_to": st["date_to"],
             "granularity": st.get("granularity", "daily"),
             "total_spent": float(st["total_spent"]),
+            "net_spent": float(st.get("net_spent", st["total_spent"])),
             "cash_spent": float(st.get("cash_spent", 0.0)),
             "card_spent": float(st.get("card_spent", 0.0)),
             "transfer_spent": float(st.get("transfer_spent", 0.0)),
@@ -2267,6 +2331,14 @@ def create_api_app() -> FastAPI:
             "total_cash_in": float(st.get("total_cash_in", 0.0)),
             "kassa_borrowed": float(st.get("kassa_borrowed", 0.0)),
             "kassa_repaid": float(st.get("kassa_repaid", 0.0)),
+            "supplier_return_total": float(st.get("supplier_return_total", 0.0)),
+            "supplier_return_count": int(st.get("supplier_return_count", 0)),
+            "supplier_return_cash": float(st.get("supplier_return_cash", 0.0)),
+            "supplier_return_card": float(st.get("supplier_return_card", 0.0)),
+            "supplier_return_transfer": float(st.get("supplier_return_transfer", 0.0)),
+            "supplier_return_offset": float(st.get("supplier_return_offset", 0.0)),
+            "supplier_return_nakladnoy_count": int(st.get("supplier_return_nakladnoy_count", 0)),
+            "top_return_suppliers": top_ret_sups,
             "busiest_day_date": busiest[0] if busiest else None,
             "busiest_day_total": float(busiest[1]) if busiest else 0.0,
             "top_suppliers": top_sups,
@@ -2281,6 +2353,7 @@ def create_api_app() -> FastAPI:
         target_month = (month or today_iso()[:7]).strip()[:7]
         async with async_session_maker() as db:
             rows = await get_supplier_sverka(db, target_month)
+            ret_rows = await get_supplier_returns_for_month(db, target_month)
 
         by_sup: dict[str, dict] = {}
         for r in rows:
@@ -2296,6 +2369,9 @@ def create_api_app() -> FastAPI:
                     "card_total": 0.0,
                     "transfer_total": 0.0,
                     "kassa_total": 0.0,
+                    "returns_count": 0,
+                    "returns_total": 0.0,
+                    "net_total": 0.0,
                 },
             )
             amt = float(r["amount"])
@@ -2311,15 +2387,256 @@ def create_api_app() -> FastAPI:
             else:
                 entry["cash_total"] += amt
 
-        ranked = sorted(by_sup.values(), key=lambda x: -x["total"])
+        for rr in ret_rows:
+            sup = rr["supplier"]
+            key = sup.lower()
+            entry = by_sup.setdefault(
+                key,
+                {
+                    "supplier": sup,
+                    "count": 0,
+                    "total": 0.0,
+                    "cash_total": 0.0,
+                    "card_total": 0.0,
+                    "transfer_total": 0.0,
+                    "kassa_total": 0.0,
+                    "returns_count": 0,
+                    "returns_total": 0.0,
+                    "net_total": 0.0,
+                },
+            )
+            entry["returns_count"] += 1
+            entry["returns_total"] += float(rr["amount"])
+
+        for entry in by_sup.values():
+            entry["net_total"] = max(0.0, float(entry["total"]) - float(entry["returns_total"]))
+
+        ranked = sorted(by_sup.values(), key=lambda x: -(x["total"] + x["returns_total"]))
         grand_total = sum(x["total"] for x in ranked)
+        grand_returns = sum(x["returns_total"] for x in ranked)
         return {
             "month": target_month,
             "supplier_count": len(ranked),
             "payment_count": len(rows),
+            "return_count": len(ret_rows),
             "grand_total": grand_total,
+            "grand_returns": grand_returns,
+            "grand_net_total": max(0.0, grand_total - grand_returns),
             "suppliers": ranked,
         }
+
+    # -----------------------------------------------------------------------
+    # Supplier Returns (Postavshikka vozvrat)
+    # -----------------------------------------------------------------------
+
+    @app.get("/supplier-returns")
+    async def list_supplier_returns_endpoint(
+        session_id: Optional[int] = Query(default=None),
+        date_from: Optional[str] = Query(default=None),
+        date_to: Optional[str] = Query(default=None),
+        supplier: Optional[str] = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        user: AuthenticatedUser = Depends(get_current_user),
+    ) -> dict:
+        async with async_session_maker() as db:
+            rows = await list_supplier_returns(
+                db,
+                session_id=session_id,
+                date_from=date_from,
+                date_to=date_to,
+                supplier=supplier,
+                limit=limit,
+            )
+        items = [_serialize_supplier_return(sr, report_date=rd).model_dump() for sr, rd in rows]
+        return {
+            "count": len(items),
+            "total": sum(float(x["amount"]) for x in items),
+            "cash_total": sum(float(x["amount"]) for x in items if x["refund_method"] == "cash"),
+            "items": items,
+        }
+
+    @app.post("/supplier-returns")
+    async def create_supplier_return_endpoint(
+        request: Request,
+        supplier_name: str = Form(...),
+        amount: float = Form(...),
+        return_mode: str = Form(default="cash_refund"),
+        refund_method: str = Form(default="cash"),
+        linked_nakladnoy_id: Optional[int] = Form(default=None),
+        note: str = Form(default=""),
+        send_to_group: bool = Form(default=True),
+        photo: Optional[UploadFile] = File(default=None),
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> dict:
+        clean_sup = supplier_name.strip()
+        if not clean_sup:
+            raise HTTPException(status_code=400, detail="Postavshik nomini kiriting")
+        if amount <= 0:
+            raise HTTPException(status_code=400, detail="Summa 0 dan katta bo'lishi kerak")
+
+        raw_photo: Optional[bytes] = None
+        if photo is not None:
+            raw_photo = await photo.read()
+            if raw_photo and len(raw_photo) > 15 * 1024 * 1024:
+                raise HTTPException(status_code=400, detail="Rasm 15 MB dan oshmasligi kerak")
+
+        staff_name = await telegram_display_name(user.user_id)
+        async with _get_lock(user_create_locks, int(user.user_id)):
+            async with async_session_maker() as db:
+                ret = await add_supplier_return(
+                    db,
+                    supplier_name=clean_sup,
+                    amount=float(amount),
+                    return_mode=return_mode,
+                    refund_method=refund_method,
+                    linked_nakladnoy_id=linked_nakladnoy_id,
+                    note=note,
+                    created_by=user.user_id,
+                    created_by_name=staff_name,
+                )
+                sess = await db.get(DailyCashSession, ret.session_id)
+                r_date = sess.report_date if sess else today_iso()
+                grp = await get_group_config(db, "nakladnoy")
+
+        if raw_photo:
+            await asyncio.to_thread(save_local_return_photo, int(ret.id), raw_photo)
+
+        group_posted = False
+        if send_to_group and grp and grp.chat_id:
+            bot = get_bot()
+            if bot is not None:
+                mode_lbl = "📄 Nakladnoy bilan" if ret.return_mode == "nakladnoy" else "💵 Pul qaytarildi"
+                meth_map = {
+                    "cash": "💵 Naqd (+kassaga/qo'lga)",
+                    "card": "💳 Karta",
+                    "transfer": "🏦 O'tkazma",
+                    "offset": "📋 Qarz/Nakladnoydan ayirildi",
+                }
+                meth_lbl = meth_map.get(ret.refund_method, ret.refund_method)
+                amt_fmt = f"{int(round(float(ret.amount))):,}".replace(",", " ")
+                cap_lines = [
+                    f"↩️ <b>POSTAVSHIKKA VOZVRAT #{ret.id}</b>",
+                    f"🏢 Postavshik: <b>{html.escape(ret.supplier_name)}</b>",
+                    f"💰 Summa: <b>+{amt_fmt} so'm</b>",
+                    f"📦 Turi: {mode_lbl}",
+                    f"💳 Usuli: {meth_lbl}",
+                ]
+                if ret.note:
+                    cap_lines.append(f"📝 Izoh: <i>{html.escape(ret.note[:240])}</i>")
+                if staff_name:
+                    cap_lines.append(f"👤 {html.escape(staff_name)}")
+                caption = "\n".join(cap_lines)
+                try:
+                    if raw_photo:
+                        from aiogram.types import BufferedInputFile
+
+                        clean_bytes = get_local_return_photo_path(int(ret.id)).read_bytes()
+                        sent = await bot.send_photo(
+                            chat_id=grp.chat_id,
+                            photo=BufferedInputFile(clean_bytes, filename=f"vozvrat_{ret.id}.jpg"),
+                            caption=caption,
+                            parse_mode="HTML",
+                        )
+                        ph_fid = sent.photo[-1].file_id if sent.photo else None
+                    else:
+                        sent = await bot.send_message(
+                            chat_id=grp.chat_id,
+                            text=caption,
+                            parse_mode="HTML",
+                        )
+                        ph_fid = None
+                    async with async_session_maker() as db:
+                        updated = await set_supplier_return_group_message(
+                            db, int(ret.id), int(grp.chat_id), int(sent.message_id), photo_file_id=ph_fid
+                        )
+                        if updated is not None:
+                            ret = updated
+                    group_posted = True
+                except Exception as exc:
+                    logger.warning("Failed to post supplier return #%s to group: %s", ret.id, exc)
+
+        return {
+            "ok": True,
+            "group_posted": group_posted,
+            "supplier_return": _serialize_supplier_return(ret, report_date=r_date).model_dump(),
+        }
+
+    @app.get("/supplier-returns/{return_id}/photo")
+    async def get_supplier_return_photo_endpoint(
+        return_id: int,
+        user: AuthenticatedUser = Depends(get_current_user),
+    ):
+        if has_local_return_photo(return_id):
+            return FileResponse(
+                get_local_return_photo_path(return_id),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, max-age=3600"},
+            )
+        async with async_session_maker() as db:
+            ret = await get_supplier_return(db, return_id)
+        if ret is None or not ret.photo_file_id:
+            raise HTTPException(status_code=404, detail="Vozvrat rasmi topilmadi")
+        bot = get_bot()
+        if bot is None:
+            raise HTTPException(status_code=503, detail="Bot ulanmagan")
+        try:
+            tg_file = await bot.get_file(ret.photo_file_id)
+            buf = io.BytesIO()
+            await bot.download_file(tg_file.file_path, buf)
+            raw = buf.getvalue()
+            if raw:
+                await asyncio.to_thread(save_local_return_photo, return_id, raw)
+                return Response(content=raw, media_type="image/jpeg")
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=f"Rasmni yuklab bo'lmadi: {exc}") from exc
+        raise HTTPException(status_code=404, detail="Rasm topilmadi")
+
+    @app.patch("/supplier-returns/{return_id}", response_model=SupplierReturnOut)
+    async def update_supplier_return_endpoint(
+        return_id: int,
+        payload: SupplierReturnUpdateRequest,
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> SupplierReturnOut:
+        async with async_session_maker() as db:
+            updated = await update_supplier_return(
+                db,
+                return_id,
+                supplier_name=payload.supplier_name,
+                amount=payload.amount,
+                return_mode=payload.return_mode,
+                refund_method=payload.refund_method,
+                note=payload.note,
+                user_id=user.user_id,
+            )
+            if updated is None:
+                raise HTTPException(status_code=404, detail="Vozvrat topilmadi")
+            sess = await db.get(DailyCashSession, updated.session_id)
+            r_date = sess.report_date if sess else None
+        return _serialize_supplier_return(updated, report_date=r_date)
+
+    @app.delete("/supplier-returns/{return_id}")
+    async def delete_supplier_return_endpoint(
+        return_id: int,
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> dict:
+        async with async_session_maker() as db:
+            deleted = await delete_supplier_return(db, return_id, user_id=user.user_id)
+        if deleted is None:
+            raise HTTPException(status_code=404, detail="Vozvrat topilmadi")
+        return {"ok": True, "deleted_id": int(return_id)}
+
+    @app.post("/supplier-returns/{return_id}/restore", response_model=SupplierReturnOut)
+    async def restore_supplier_return_endpoint(
+        return_id: int,
+        user: AuthenticatedUser = Depends(require_write_user),
+    ) -> SupplierReturnOut:
+        async with async_session_maker() as db:
+            restored = await restore_supplier_return(db, return_id, user_id=user.user_id)
+            if restored is None:
+                raise HTTPException(status_code=404, detail="Vozvrat topilmadi")
+            sess = await db.get(DailyCashSession, restored.session_id)
+            r_date = sess.report_date if sess else None
+        return _serialize_supplier_return(restored, report_date=r_date)
 
     # -----------------------------------------------------------------------
     # Stage 3: Attach / Replace Photo on Existing Nakladnoy

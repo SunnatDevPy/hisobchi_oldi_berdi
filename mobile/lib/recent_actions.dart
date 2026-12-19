@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'api_client.dart';
 import 'theme.dart';
 
-enum RecentKind { nakladnoy, debtTaken, debtPaid, cashIn, cashOut }
+enum RecentKind { nakladnoy, debtTaken, debtPaid, cashIn, cashOut, supplierReturn }
 
 class RecentAction {
   final RecentKind kind;
@@ -17,6 +17,7 @@ class RecentAction {
   final double amount;
   final NakladnoyItem? nakladnoy;
   final CashTxItem? cashTx;
+  final SupplierReturnItem? supplierReturn;
   final int order;
 
   const RecentAction({
@@ -29,6 +30,7 @@ class RecentAction {
     this.who,
     this.nakladnoy,
     this.cashTx,
+    this.supplierReturn,
   });
 
   String get timeHm => at.length >= 16 ? at.substring(11, 16) : at;
@@ -110,6 +112,23 @@ List<RecentAction> buildRecentActions(StatusSummary s, {int limit = 5}) {
       order: t.id,
     ));
   }
+  for (final sr in s.supplierReturns) {
+    final parts = <String>[
+      sr.methodLabel,
+      if (sr.isNakladnoyMode) 'nakladnoy',
+      if (sr.note.isNotEmpty) sr.note,
+    ];
+    out.add(RecentAction(
+      kind: RecentKind.supplierReturn,
+      at: sr.createdAt,
+      title: 'Vozvrat — ${sr.supplierName}',
+      detail: parts.join(' · '),
+      who: sr.createdByName,
+      amount: sr.amount,
+      supplierReturn: sr,
+      order: sr.id,
+    ));
+  }
   out.sort((a, b) {
     final c = b.at.compareTo(a.at);
     return c != 0 ? c : b.order.compareTo(a.order);
@@ -121,6 +140,7 @@ class RecentActionsCard extends StatelessWidget {
   final StatusSummary summary;
   final void Function(NakladnoyItem item)? onTapNakladnoy;
   final void Function(CashTxItem tx)? onTapCashTx;
+  final void Function(SupplierReturnItem sr)? onTapSupplierReturn;
   final VoidCallback? onOpenAll;
 
   const RecentActionsCard({
@@ -128,6 +148,7 @@ class RecentActionsCard extends StatelessWidget {
     required this.summary,
     this.onTapNakladnoy,
     this.onTapCashTx,
+    this.onTapSupplierReturn,
     this.onOpenAll,
   });
 
@@ -189,6 +210,8 @@ class RecentActionsCard extends StatelessWidget {
       RecentKind.debtPaid => (AppTokens.debtAmber, Icons.payments_rounded, '−'),
       RecentKind.cashIn => (AppTokens.cashGreen, Icons.add_card_rounded, '+'),
       RecentKind.cashOut => (AppTokens.dangerRed, Icons.north_east_rounded, '−'),
+      RecentKind.supplierReturn =>
+        (AppTokens.cashGreen, Icons.assignment_return_rounded, '+'),
     };
     final (fg, bg, _) = AppTokens.semanticSurface(context, base);
     final sub = [
@@ -200,7 +223,9 @@ class RecentActionsCard extends StatelessWidget {
         ? (onTapNakladnoy == null ? null : () => onTapNakladnoy!(a.nakladnoy!))
         : (a.cashTx != null && onTapCashTx != null
             ? () => onTapCashTx!(a.cashTx!)
-            : null);
+            : (a.supplierReturn != null && onTapSupplierReturn != null
+                ? () => onTapSupplierReturn!(a.supplierReturn!)
+                : null));
 
     return InkWell(
       borderRadius: BorderRadius.circular(12),

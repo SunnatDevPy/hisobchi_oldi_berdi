@@ -173,6 +173,25 @@ def has_local_photo(payment_id: int) -> bool:
     return get_local_photo_path(payment_id).is_file()
 
 
+def get_local_return_photo_path(return_id: int) -> Path:
+    """Return deterministic local path for an APK-uploaded supplier return photo."""
+    APK_PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
+    return APK_PHOTOS_DIR / f"ret_{int(return_id)}.jpg"
+
+
+def save_local_return_photo(return_id: int, photo_bytes: bytes) -> Path:
+    """Normalize and persist supplier return photo bytes to data/apk_photos/ret_<id>.jpg."""
+    clean_bytes, _ = compress_image_for_ocr(photo_bytes, max_side=1600, quality=88)
+    path = get_local_return_photo_path(return_id)
+    path.write_bytes(clean_bytes)
+    return path
+
+
+def has_local_return_photo(return_id: int) -> bool:
+    """Check whether a local APK photo file exists on disk for return_id."""
+    return get_local_return_photo_path(return_id).is_file()
+
+
 async def cleanup_old_local_photos(max_age_days: Optional[int] = None) -> dict:
     """Delete local APK photos older than max_age_days ONLY if backed up on Telegram (photo_file_id) or deleted.
 

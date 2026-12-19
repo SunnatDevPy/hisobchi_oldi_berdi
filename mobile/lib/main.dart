@@ -19,6 +19,7 @@ import 'shift_breakdown.dart';
 import 'staff_report.dart';
 import 'close_check.dart';
 import 'recent_actions.dart';
+import 'supplier_return_sheet.dart';
 import 'theme.dart';
 import 'version.dart';
 import 'widgets.dart';
@@ -1775,6 +1776,85 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
     }
   }
 
+  Future<void> _openSupplierReturnSheet({SupplierReturnItem? existing}) async {
+    final s = _summary;
+    final supSet = <String>{};
+    if (s != null) {
+      for (final n in s.nakladnoys) {
+        if (n.supplierName.trim().isNotEmpty) supSet.add(n.supplierName.trim());
+      }
+      for (final sr in s.supplierReturns) {
+        if (sr.supplierName.trim().isNotEmpty) supSet.add(sr.supplierName.trim());
+      }
+    }
+    for (final d in _allDebts) {
+      if (d.supplierName.trim().isNotEmpty) supSet.add(d.supplierName.trim());
+    }
+    try {
+      final fetched = await widget.api.getSuppliers();
+      supSet.addAll(fetched.where((e) => e.trim().isNotEmpty));
+    } catch (_) {}
+    if (!mounted) return;
+    final knownList = supSet.toList()..sort();
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => SupplierReturnSheet(
+        api: widget.api,
+        knownSuppliers: knownList,
+        unpaidDebts: _allDebts,
+        defaultSendToGroup: s?.groupInfo.apkPostToGroup ?? true,
+        existing: existing,
+        showSnack: _showSnack,
+      ),
+    );
+    if (saved == true && mounted) {
+      await _refreshAll();
+      if (!mounted) return;
+      _showSnack(existing != null
+          ? '✅ Vozvrat yangilandi!'
+          : '✅ Postavshikka vozvrat saqlandi!');
+    }
+  }
+
+  Future<void> _openSupplierReturnDetail(
+    SupplierReturnItem item, {
+    bool readOnly = false,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => SupplierReturnDetailSheet(
+        api: widget.api,
+        item: item,
+        canEdit: !readOnly && widget.api.canWrite,
+        onEdit: () => _openSupplierReturnSheet(existing: item),
+        onDelete: () async {
+          await widget.api.deleteSupplierReturn(item.id);
+          await _refreshAll();
+          if (!mounted) return;
+          showTopSlideNotification(
+            context,
+            title: "Vozvrat o'chirildi",
+            tone: TopNotifyTone.edit,
+            icon: Icons.delete_outline_rounded,
+            duration: const Duration(seconds: 5),
+            actionLabel: 'Bekor qilish',
+            onAction: () async {
+              try {
+                await widget.api.restoreSupplierReturn(item.id);
+                await _refreshAll();
+              } catch (_) {}
+            },
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _selectDashboardSession(int? sessionId) async {
     if (sessionId == null || sessionId == _summary?.sessionId) {
       setState(() => _viewedSessionSummary = null);
@@ -3262,6 +3342,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
             onKassaDebt: (!isViewingPast && widget.api.canWrite)
                 ? () => _openCashDialog('kassa_debt')
                 : null,
+            onSupplierReturn: (!isViewingPast && widget.api.canWrite)
+                ? () => _openSupplierReturnSheet()
+                : null,
           ),
           const SizedBox(height: 12),
           RecentActionsCard(
@@ -3276,6 +3359,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
             onTapCashTx: (!isViewingPast && widget.api.canWrite)
                 ? (tx) => _openCashDialog(tx.sourceType, existing: tx)
                 : null,
+            onTapSupplierReturn: (sr) => _openSupplierReturnDetail(
+              sr,
+              readOnly: isViewingPast ||
+                  s.sessionStatus == 'closed' ||
+                  !widget.api.canWrite,
+            ),
           ),
           const SizedBox(height: 16),
           DashboardAnalyticsSection(
@@ -3819,6 +3908,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                         accentColor: AppTokens.brand,
                         badge: '$debtFlowCnt',
                       ),
+                      CustomDropdownOption<String>(
+                        value: 'vozvrat',
+                        label: 'Vozvrat (qaytarish)',
+                        selectedLabel: 'Vozvrat',
+                        subtitle: 'Postavshikka qaytarilgan tovar / pul',
+                        icon: Icons.assignment_return_rounded,
+                        accentColor: AppTokens.cashGreen,
+                        badge: '${s.supplierReturns.length}',
+                      ),
                     ],
                     onChanged: (v) => setState(() => _filterMode = v),
                   ),
@@ -3899,7 +3997,142 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
           ),
           const SizedBox(height: 14),
 
-          if (filtered.isEmpty)
+          if (_filterMode == 'vozvrat' ||
+              (_filterMode == 'all' && s.supplierReturns.isNotEmpty)) ...[
+            Builder(builder: (_) {
+              final q = _searchQuery.toLowerCase();
+              final rets = s.supplierReturns.where((sr) {
+                if (q.isEmpty) return true;
+                return sr.supplierName.toLowerCase().contains(q) ||
+                    sr.note.toLowerCase().contains(q);
+              }).toList();
+              final retSum = rets.fold<double>(0, (acc, e) => acc + e.amount);
+              final retCash = rets
+                  .where((e) => e.increasesCash)
+                  .fold<double>(0, (acc, e) => acc + e.amount);
+              if (rets.isEmpty && _filterMode == 'vozvrat') {
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      children: [
+                        Icon(Icons.assignment_return_rounded,
+                            size: 40, color: textSecondaryOf(context)),
+                        const SizedBox(height: 8),
+                        const Text(
+                          "Bu smenada vozvratlar yo'q",
+                          style: TextStyle(
+                              fontWeight: FontWeight.w800, fontSize: 15),
+                        ),
+                        if (!isViewingPast && widget.api.canWrite) ...[
+                          const SizedBox(height: 10),
+                          FilledButton.icon(
+                            onPressed: () => _openSupplierReturnSheet(),
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const Text('Vozvrat kiritish'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              }
+              if (rets.isEmpty) return const SizedBox.shrink();
+              return Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 10, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.assignment_return_rounded,
+                              size: 18, color: AppTokens.cashGreen),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Postavshikka vozvratlar (${rets.length} ta)',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w900, fontSize: 14),
+                            ),
+                          ),
+                          Text(
+                            '+${formatUzs(retSum, withCurrency: true)}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13.5,
+                              color: AppTokens.cashGreen,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (retCash > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2, bottom: 4),
+                          child: Text(
+                            "💵 Naqd pulga qo'shildi: +${formatUzs(retCash, withCurrency: true)}",
+                            style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: AppTokens.cashGreen),
+                          ),
+                        ),
+                      for (final sr in rets.reversed)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          onTap: () => _openSupplierReturnDetail(
+                            sr,
+                            readOnly: isViewingPast ||
+                                s.sessionStatus == 'closed' ||
+                                !widget.api.canWrite,
+                          ),
+                          leading: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: AppTokens.cashGreen.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              sr.isNakladnoyMode
+                                  ? Icons.description_rounded
+                                  : Icons.assignment_return_rounded,
+                              size: 17,
+                              color: AppTokens.cashGreen,
+                            ),
+                          ),
+                          title: Text(
+                            sr.supplierName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          subtitle: Text(
+                            '${sr.timeHm} • ${sr.modeLabel} • ${sr.methodLabel}'
+                            '${sr.note.isNotEmpty ? ' • ${sr.note}' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          trailing: Text(
+                            '+${formatUzs(sr.amount)}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13.5,
+                              color: AppTokens.cashGreen,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+          ],
+
+          if (_filterMode != 'vozvrat' && filtered.isEmpty)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(28),
@@ -3924,7 +4157,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen>
                 ),
               ),
             )
-          else
+          else if (_filterMode != 'vozvrat')
             ...filtered.map(
               (item) => Padding(
                 padding: const EdgeInsets.only(bottom: 12),
@@ -10094,6 +10327,46 @@ class _LiveSverkaAndStatsSheetState extends State<LiveSverkaAndStatsSheet> {
                     ),
                   ],
                 ),
+                if (((d['grand_returns'] as num?) ?? 0) > 0) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        "↩️ Oylik vozvrat (${d['return_count'] ?? 0} ta):",
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: AppTokens.cashGreen),
+                      ),
+                      Text(
+                        '-${formatUzs(d['grand_returns'] as num?, withCurrency: true)}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 14.5,
+                          color: AppTokens.cashGreen,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        "Sof oylik to'lov:",
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        formatUzs(d['grand_net_total'] as num?,
+                            withCurrency: true),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 14.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 12),
                 FilledButton.tonalIcon(
                   onPressed: (_downloadingExcel || _sendingTelegram)
@@ -10186,6 +10459,15 @@ class _LiveSverkaAndStatsSheetState extends State<LiveSverkaAndStatsSheet> {
                           if (xfer > 0)
                             Text("🏦 O'tkazma: ${formatUzs(xfer)}",
                                 style: const TextStyle(fontSize: 12.5)),
+                          if (((s['returns_total'] as num?) ?? 0) > 0)
+                            Text(
+                              "↩️ Vozvrat (${s['returns_count'] ?? 0}): -${formatUzs(s['returns_total'] as num?)}",
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: AppTokens.cashGreen,
+                              ),
+                            ),
                         ],
                       ),
                     ],
@@ -10203,6 +10485,14 @@ class _LiveSverkaAndStatsSheetState extends State<LiveSverkaAndStatsSheet> {
     final topSups = ((d['top_suppliers'] as List?) ?? const [])
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
+    final topRetSups = ((d['top_return_suppliers'] as List?) ?? const [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+    final retTotal = ((d['supplier_return_total'] as num?) ?? 0).toDouble();
+    final retCount = ((d['supplier_return_count'] as num?) ?? 0).toInt();
+    final retCash = ((d['supplier_return_cash'] as num?) ?? 0).toDouble();
+    final retOffset = ((d['supplier_return_offset'] as num?) ?? 0).toDouble();
+    final netSpent = ((d['net_spent'] as num?) ?? (d['total_spent'] as num?) ?? 0).toDouble();
     return ListView(
       padding: const EdgeInsets.only(bottom: 20),
       children: [
@@ -10225,6 +10515,23 @@ class _LiveSverkaAndStatsSheetState extends State<LiveSverkaAndStatsSheet> {
                     color: AppTokens.brand,
                   ),
                 ),
+                if (retCount > 0) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    "↩️ Postavshikka vozvrat: +${formatUzs(retTotal, withCurrency: true)} ($retCount ta)",
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900,
+                      color: AppTokens.cashGreen,
+                    ),
+                  ),
+                  Text(
+                    "   • Naqd qaytdi: ${formatUzs(retCash, withCurrency: true)}"
+                    "${retOffset > 0 ? ' • Qarzdan ayirildi: ${formatUzs(retOffset, withCurrency: true)}' : ''}\n"
+                    "   • Sof xarajat (vozvrat ayirilgan): ${formatUzs(netSpent, withCurrency: true)}",
+                    style: const TextStyle(fontSize: 12.5, height: 1.4),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Text(
                   "💵 Naqd: ${formatUzs(d['cash_spent'] as num?, withCurrency: true)} (${d['cash_count']} ta)\n"
@@ -10245,6 +10552,35 @@ class _LiveSverkaAndStatsSheetState extends State<LiveSverkaAndStatsSheet> {
             ),
           ),
         ),
+        if (topRetSups.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text(
+            '↩️ Vozvrat bo‘yicha postavshiklar:',
+            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+          ),
+          const SizedBox(height: 8),
+          ...topRetSups.map((r) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Card(
+                  child: ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.assignment_return_rounded,
+                        color: AppTokens.cashGreen),
+                    title: Text(
+                      "${r['supplier']} (${r['count']} ta)",
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    trailing: Text(
+                      "+${formatUzs(r['total'] as num?, withCurrency: true)}",
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w900,
+                        color: AppTokens.cashGreen,
+                      ),
+                    ),
+                  ),
+                ),
+              )),
+        ],
         const SizedBox(height: 12),
         const Text(
           'Top postavshiklar:',

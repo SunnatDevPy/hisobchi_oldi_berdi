@@ -328,6 +328,7 @@ class HeroBalanceCard extends StatelessWidget {
   final VoidCallback? onExpense;
   final VoidCallback? onKassaDebt;
   final VoidCallback? onKassaRepay;
+  final VoidCallback? onSupplierReturn;
   final VoidCallback? onTapKassaDebtHistory;
 
   const HeroBalanceCard({
@@ -338,6 +339,7 @@ class HeroBalanceCard extends StatelessWidget {
     this.onExpense,
     this.onKassaDebt,
     this.onKassaRepay,
+    this.onSupplierReturn,
     this.onTapKassaDebtHistory,
   });
 
@@ -651,6 +653,42 @@ class HeroBalanceCard extends StatelessWidget {
                             ),
                           ],
                         ),
+                        if (summary.supplierReturnTotalToday > 0) ...[
+                          const Divider(color: Colors.white12, height: 16),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.assignment_return_rounded,
+                                size: 15,
+                                color: Color(0xFF6EE7B7),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  summary.supplierReturnCashToday > 0
+                                      ? 'Postavshik vozvrat (${summary.supplierReturns.length} ta • naqd +${formatUzs(summary.supplierReturnCashToday)})'
+                                      : 'Postavshik vozvrat (${summary.supplierReturns.length} ta)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '+${formatUzs(summary.supplierReturnTotalToday)}',
+                                style: const TextStyle(
+                                  color: Color(0xFF6EE7B7),
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w900,
+                                  fontFeatures: AppTokens.tabularNums,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -669,7 +707,7 @@ class HeroBalanceCard extends StatelessWidget {
                           ),
                         ),
                         if (onKassaDebt != null) ...[
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: _HeroActionBtn(
                               icon: Icons.account_balance_rounded,
@@ -681,7 +719,7 @@ class HeroBalanceCard extends StatelessWidget {
                           ),
                         ],
                         if (onExpense != null) ...[
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: _HeroActionBtn(
                               icon: Icons.trending_down_rounded,
@@ -689,6 +727,17 @@ class HeroBalanceCard extends StatelessWidget {
                               label: 'Xarajat',
                               accentColor: AppTokens.dangerRed,
                               onTap: onExpense!,
+                            ),
+                          ),
+                        ],
+                        if (onSupplierReturn != null) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _HeroActionBtn(
+                              icon: Icons.assignment_return_rounded,
+                              label: 'Vozvrat',
+                              accentColor: const Color(0xFF10B981),
+                              onTap: onSupplierReturn!,
                             ),
                           ),
                         ],
