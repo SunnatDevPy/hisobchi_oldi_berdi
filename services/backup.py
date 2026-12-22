@@ -1,4 +1,4 @@
-"""Daily database backup (JSON + gzip + optional PBKDF2-Fernet encryption) sent to admins."""
+"""Database backups (JSON + gzip + optional PBKDF2-Fernet encryption) sent to admins several times a day."""
 
 from __future__ import annotations
 
@@ -22,13 +22,18 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from sqlalchemy import select
 
 from config import get_settings
+from database.crud import get_app_setting, set_app_setting
 from database.models import Base
 from database.session import async_session_maker
 
 logger = logging.getLogger("hisobot_bot.backup")
 
-BACKUP_HOUR = 23
-BACKUP_MINUTE = 30
+# Local (settings.TIMEZONE) times: every ~4 h while the shop works, plus the end of the day.
+BACKUP_TIMES = ((12, 0), (16, 0), (20, 0), (23, 30))
+# Pauses between attempts when a scheduled backup could not be sent.
+RETRY_DELAYS_SEC = (120, 300, 600, 600, 600)
+# app_settings key: ISO time of the last slot that was delivered (lets a restart catch up).
+LAST_SLOT_KEY = "backup_last_slot"
 MAX_TELEGRAM_FILE = 49 * 1024 * 1024
 ENC_MAGIC = b"HENC1"
 SALT_LEN = 16
@@ -88,7 +93,10 @@ async def build_backup_bytes(session_maker_override=None) -> bytes:
 
 
 async def send_backup(
-    bot: Bot, chat_ids: list[int] | None = None, session_maker_override=None
+    bot: Bot,
+    chat_ids: list[int] | None = None,
+    session_maker_override=None,
+    silent: bool = False,
 ) -> bool:
     """Send a fresh (optionally encrypted) backup file to admins' private chats."""
     settings = get_settings()
@@ -120,6 +128,7 @@ async def send_backup(
                 cid,
                 BufferedInputFile(data, filename=f"hisobchi_backup_{stamp}.{ext}"),
                 caption=f"{caption_prefix} ({stamp}). Shaxsiy saqlang, hech kimga yubormang.",
+                disable_notification=silent,
             )
             sent = True
         except Exception:
@@ -127,21 +136,69 @@ async def send_backup(
     return sent
 
 
-def _seconds_until_next_run() -> float:
-    tz = ZoneInfo(get_settings().TIMEZONE)
-    now = datetime.now(tz)
-    nxt = now.replace(hour=BACKUP_HOUR, minute=BACKUP_MINUTE, second=0, microsecond=0)
-    if nxt <= now:
-        nxt += timedelta(days=1)
-    return (nxt - now).total_seconds()
+def _slots_around(now: datetime) -> tuple[datetime, datetime]:
+    """Return (latest slot at or before ``now``, next slot after ``now``)."""
+    slots = sorted(
+        (now + timedelta(days=shift)).replace(hour=h, minute=m, second=0, microsecond=0)
+        for shift in (-1, 0, 1)
+        for h, m in BACKUP_TIMES
+    )
+    return max(x for x in slots if x <= now), min(x for x in slots if x > now)
+
+
+async def _alert_failure(bot: Bot, slot: datetime) -> None:
+    for cid in get_settings().admin_id_list:
+        try:
+            await bot.send_message(
+                cid,
+                f"❌ Baza zaxirasi yuborilmadi ({slot:%d.%m %H:%M}).\n"
+                "Bir necha marta urinib ko'rildi. Hozir olish uchun: /backup",
+            )
+        except Exception:
+            logger.exception("Backup failure alert was not delivered to %s", cid)
+
+
+async def run_scheduled_backup(bot: Bot, slot: datetime) -> bool:
+    """Send the backup for ``slot``, retrying; alert the admins if every attempt fails."""
+    silent = (slot.hour, slot.minute) != BACKUP_TIMES[-1]
+    for delay in (*RETRY_DELAYS_SEC, None):
+        try:
+            if await send_backup(bot, silent=silent):
+                async with async_session_maker() as db:
+                    await set_app_setting(db, LAST_SLOT_KEY, slot.isoformat())
+                logger.info("Scheduled backup for %s sent", slot.isoformat())
+                return True
+        except Exception:
+            logger.exception("Scheduled backup attempt failed")
+        if delay is not None:
+            logger.warning("Backup for %s not sent, retrying in %s s", slot.isoformat(), delay)
+            await asyncio.sleep(delay)
+    await _alert_failure(bot, slot)
+    return False
+
+
+async def _slot_already_sent(slot: datetime) -> bool:
+    async with async_session_maker() as db:
+        raw = await get_app_setting(db, LAST_SLOT_KEY, "")
+    try:
+        return datetime.fromisoformat(raw) >= slot
+    except (TypeError, ValueError):
+        return False
 
 
 async def backup_scheduler(bot: Bot) -> None:
-    """Background loop: send a backup every day at BACKUP_HOUR:BACKUP_MINUTE."""
+    """Background loop: send a backup at every BACKUP_TIMES slot, catching up after a restart."""
+    tz = ZoneInfo(get_settings().TIMEZONE)
+    failed_slot: datetime | None = None
     while True:
-        await asyncio.sleep(_seconds_until_next_run())
+        slot, upcoming = _slots_around(datetime.now(tz))
         try:
-            await send_backup(bot)
+            if slot != failed_slot and not await _slot_already_sent(slot):
+                if not await run_scheduled_backup(bot, slot):
+                    failed_slot = slot
+                continue
         except Exception:
-            logger.exception("Scheduled backup failed")
-        await asyncio.sleep(60)
+            logger.exception("Backup scheduler step failed")
+            await asyncio.sleep(60)
+            continue
+        await asyncio.sleep(max(1.0, (upcoming - datetime.now(tz)).total_seconds()))

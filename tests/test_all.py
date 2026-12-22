@@ -700,6 +700,100 @@ def test_backup_encryption_roundtrip():
         pass
 
 
+def test_backup_slots_four_times_a_day():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from services.backup import _slots_around
+
+    tz = ZoneInfo("Asia/Tashkent")
+
+    def around(h, m, s=0):
+        prev, nxt = _slots_around(datetime(2026, 12, 23, h, m, s, tzinfo=tz))
+        return prev.strftime("%d %H:%M"), nxt.strftime("%d %H:%M")
+
+    assert around(3, 0) == ("22 23:30", "23 12:00")
+    assert around(11, 59, 59) == ("22 23:30", "23 12:00")
+    assert around(12, 0) == ("23 12:00", "23 16:00")
+    assert around(19, 0) == ("23 16:00", "23 20:00")
+    assert around(23, 45) == ("23 23:30", "24 12:00")
+
+
+def test_scheduled_backup_retries_alerts_and_catches_up(tmp_path: Path, monkeypatch):
+    import types
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    import services.backup as bk
+
+    tz = ZoneInfo("Asia/Tashkent")
+    eng, maker = create_engine_and_session(f"sqlite+aiosqlite:///{(tmp_path / 'bk.db').as_posix()}")
+    monkeypatch.setattr(bk, "async_session_maker", maker)
+    monkeypatch.setattr(
+        bk, "get_settings",
+        lambda: types.SimpleNamespace(TIMEZONE="Asia/Tashkent", BACKUP_PASSWORD="", admin_id_list=[7]),
+    )
+    sleeps: list = []
+
+    class Stop(Exception):
+        pass
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+        if stop_on_sleep:
+            raise Stop
+
+    monkeypatch.setattr(bk.asyncio, "sleep", fake_sleep)
+    stop_on_sleep = False
+
+    class FakeBot:
+        def __init__(self, fail_times):
+            self.fail, self.docs, self.msgs = fail_times, [], []
+
+        async def send_document(self, cid, doc, **kw):
+            if self.fail:
+                self.fail -= 1
+                raise RuntimeError("network")
+            self.docs.append(kw["disable_notification"])
+
+        async def send_message(self, cid, text):
+            self.msgs.append(text)
+
+    async def scenario():
+        nonlocal stop_on_sleep
+        await init_db(engine_override=eng, session_maker_override=maker)
+        noon = datetime(2026, 12, 23, 12, 0, tzinfo=tz)
+
+        # two network errors, then delivered silently, no alert
+        bot = FakeBot(2)
+        assert await bk.run_scheduled_backup(bot, noon) is True
+        assert bot.docs == [True] and bot.msgs == [] and sleeps == [120, 300]
+        assert await bk._slot_already_sent(noon)
+        assert not await bk._slot_already_sent(noon.replace(hour=16))
+
+        # never delivered -> exactly one alert, slot stays unsent
+        sleeps.clear()
+        bot = FakeBot(99)
+        assert await bk.run_scheduled_backup(bot, noon.replace(hour=16)) is False
+        assert len(sleeps) == len(bk.RETRY_DELAYS_SEC) and len(bot.msgs) == 1 and "16:00" in bot.msgs[0]
+        assert not await bk._slot_already_sent(noon.replace(hour=16))
+
+        # restart with a missed slot: sends once right away, then waits for the next slot
+        async with maker() as db:
+            await bk.set_app_setting(db, bk.LAST_SLOT_KEY, "")
+        for expected in (1, 0):
+            sleeps.clear()
+            bot, stop_on_sleep = FakeBot(0), True
+            try:
+                await bk.backup_scheduler(bot)
+            except Stop:
+                pass
+            assert len(bot.docs) == expected and 0 < sleeps[0] <= 12.5 * 3600
+        await eng.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_idempotent_schema_upgrade_from_legacy_db(tmp_path: Path):
     import sqlite3
     from sqlalchemy import inspect
