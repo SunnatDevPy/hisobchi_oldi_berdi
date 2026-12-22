@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     TELEGRAM_MODE: str = "polling"
     # Optional; derived from BOT_TOKEN when empty. Allowed chars: A-Z a-z 0-9 _ -
     TELEGRAM_WEBHOOK_SECRET: str = ""
+    # Optional: server IP Telegram must deliver to. Without it Telegram resolves the domain
+    # itself and may keep using a stale address after the server is moved.
+    TELEGRAM_WEBHOOK_IP: str = ""
 
     @field_validator("BOT_TOKEN")
     @classmethod

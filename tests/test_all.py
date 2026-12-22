@@ -5068,6 +5068,63 @@ def test_api_close_day_preview_and_risk_confirmation(tmp_path: Path, monkeypatch
         get_settings.cache_clear()
 
 
+def test_webhook_pinned_ip_is_sent_and_restored_by_watchdog(monkeypatch) -> None:
+    """Stale DNS must not misroute updates: the IP is pinned and the watchdog re-pins it."""
+    import types
+
+    import pytest
+
+    import main as main_mod
+
+    url = "https://hisobchi.example.uz/tg/webhook"
+    calls: list = []
+
+    class FakeBot:
+        info_ip = "203.0.113.9"
+
+        async def set_webhook(self, u, **kw):
+            calls.append((u, kw))
+
+        async def get_webhook_info(self):
+            return types.SimpleNamespace(
+                url=url, ip_address=self.info_ip, last_error_date=None,
+                last_error_message=None, pending_update_count=0,
+            )
+
+    settings = types.SimpleNamespace(TELEGRAM_WEBHOOK_IP=" 203.0.113.5 ")
+    monkeypatch.setattr(main_mod, "get_settings", lambda: settings)
+
+    async def one_watchdog_pass(bot) -> None:
+        naps = 0
+
+        async def fake_sleep(_sec):
+            nonlocal naps
+            naps += 1
+            if naps > 1:
+                raise asyncio.CancelledError
+
+        with monkeypatch.context() as m:
+            m.setattr(main_mod.asyncio, "sleep", fake_sleep)
+            with pytest.raises(asyncio.CancelledError):
+                await main_mod._webhook_watchdog(bot, url, ["message"])
+
+    bot = FakeBot()
+    asyncio.run(one_watchdog_pass(bot))
+    assert [(u, kw["ip_address"], kw["drop_pending_updates"]) for u, kw in calls] == [(url, "203.0.113.5", False)]
+
+    calls.clear()
+    bot.info_ip = "203.0.113.5"
+    asyncio.run(one_watchdog_pass(bot))
+    assert calls == []
+
+    settings.TELEGRAM_WEBHOOK_IP = ""
+    bot.info_ip = "203.0.113.9"
+    asyncio.run(one_watchdog_pass(bot))
+    assert calls == []
+    asyncio.run(main_mod._set_webhook_with_retry(bot, url, ["message"]))
+    assert calls[0][1]["ip_address"] is None
+
+
 def test_telegram_webhook_endpoint_checks_secret_and_feeds_dispatcher(tmp_path: Path, monkeypatch) -> None:
     """Webhook mode: only Telegram (with the secret header) can push updates; they reach the dispatcher."""
     import httpx

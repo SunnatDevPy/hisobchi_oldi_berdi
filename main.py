@@ -67,6 +67,7 @@ async def _set_webhook_with_retry(bot: Bot, url: str, allowed_updates: list[str]
         try:
             await bot.set_webhook(
                 url,
+                ip_address=get_settings().TELEGRAM_WEBHOOK_IP.strip() or None,
                 secret_token=telegram_webhook_secret(),
                 allowed_updates=allowed_updates,
                 drop_pending_updates=False,
@@ -90,8 +91,12 @@ async def _webhook_watchdog(bot: Bot, url: str, allowed_updates: list[str]) -> N
         await asyncio.sleep(300)
         try:
             info = await bot.get_webhook_info()
-            if info.url != url:
-                logger.warning("Webhook URL is %r, re-registering %s", info.url, url)
+            want_ip = get_settings().TELEGRAM_WEBHOOK_IP.strip()
+            if info.url != url or (want_ip and info.ip_address != want_ip):
+                logger.warning(
+                    "Webhook is %r (ip %s), re-registering %s (ip %s)",
+                    info.url, info.ip_address, url, want_ip or "auto",
+                )
                 await _set_webhook_with_retry(bot, url, allowed_updates)
                 continue
             err_ts = int(info.last_error_date.timestamp()) if info.last_error_date else 0
